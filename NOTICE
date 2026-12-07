@@ -1,0 +1,39 @@
+AccioDesk
+Copyright 2026 AccioDesk Contributors
+
+This product includes software developed by AccioDesk Contributors
+(https://github.com/misaq-s/AccioDesk).
+
+================================================================================
+Third-Party Components and Notices
+================================================================================
+
+1. Qt 6
+   AccioDesk dynamically links against Qt 6 (Core, Gui, Sql, Qml, Quick,
+   QuickControls2), which is licensed under the GNU Lesser General Public
+   License version 3 (LGPL v3) or commercial terms from The Qt Company.
+   Website: https://www.qt.io/
+   License: https://www.gnu.org/licenses/lgpl-3.0.html
+
+2. Inter Font (bundled as "Accio Inter")
+   Files: app/fonts/AccioInter-Regular.ttf, app/fonts/AccioInter-SemiBold.ttf
+   Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+   License: SIL Open Font License, Version 1.1 (app/fonts/Inter-LICENSE.txt)
+   Note: The bundled static Inter 4 font files modify only the OpenType `name`
+   table to use the family name "Accio Inter" (avoiding font-mixing conflicts
+   with system-installed variable Inter fonts); glyphs and metrics are
+   untouched.
+
+3. Vazirmatn Font
+   Files: app/fonts/Vazirmatn-Regular.ttf, app/fonts/Vazirmatn-SemiBold.ttf
+   Copyright 2015 The Vazirmatn Project Authors (https://github.com/rastikerdar/vazirmatn)
+   License: SIL Open Font License, Version 1.1 (app/fonts/Vazirmatn-OFL.txt)
+
+4. Phosphor Icons
+   Files: app/fonts/Phosphor.ttf, app/fonts/Phosphor-Fill.ttf
+   Copyright (c) 2020-2021 Phosphor Icons (https://phosphoricons.com/)
+   License: MIT License (app/fonts/Phosphor-LICENSE.txt)
+
+5. SQLite
+   AccioDesk uses SQLite (including FTS5) via Qt's SQLite driver.
+   SQLite is dedicated to the Public Domain (https://www.sqlite.org/copyright.html).

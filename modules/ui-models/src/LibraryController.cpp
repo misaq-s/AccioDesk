@@ -1,0 +1,1105 @@
+#include "accio/ui/LibraryController.h"
+
+#include "VolumeMatch.h"
+#include "accio/ui/Preferences.h"
+
+#include <QDateTime>
+#include <QJSEngine>
+#include <QMetaObject>
+#include <QTimer>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace accio::ui {
+namespace {
+
+LibraryController *g_instance = nullptr;
+
+constexpr int kCountsIntervalMs = 250;
+constexpr int kCoalesceIntervalMs = 250;
+constexpr int kUpdatingThresholdMs = 1000;
+constexpr qint64 kSelfDeleteSuppressMs = 2000;
+constexpr qsizetype kMaxUnreadableListed = 500;
+
+QString toQString(const std::u16string &text)
+{
+    return QString::fromUtf16(text.data(), qsizetype(text.size()));
+}
+
+QString foldRelPath(const std::u16string &rootPath, const std::u16string &relPath)
+{
+    QString r = toQString(rootPath);
+    if (!r.endsWith(QLatin1Char('\\')))
+        r += QLatin1Char('\\');
+    QString rel = toQString(relPath);
+    rel.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    while (rel.startsWith(QLatin1Char('\\')))
+        rel.remove(0, 1);
+    return (r + rel).toCaseFolded();
+}
+
+/// Sink used during background single-volume fallback rescans inside CatchUpJob.
+class SilentScanSink final : public core::IScanSink
+{
+public:
+    SilentScanSink(core::ILibraryWriter &writer, core::VolumeId volume)
+        : m_writer(writer), m_volume(volume)
+    {
+    }
+    void onRecords(std::span<const core::ScanRecord> batch) override
+    {
+        m_writer.appendBatch(m_volume, batch);
+    }
+    void onUnreadable(const std::filesystem::path &, core::ScanIssue, std::uint32_t) override {}
+
+private:
+    core::ILibraryWriter &m_writer;
+    core::VolumeId m_volume;
+};
+
+} // namespace
+
+struct LibraryController::Private {
+    struct CatchUpTarget {
+        core::VolumeSummary summary;
+        std::filesystem::path rootPath;
+        std::vector<core::FolderStamp> stamps;
+    };
+
+    struct Job {
+        enum class Kind { FullScan, CatchUp, LiveDelta, Maintenance };
+        Kind kind = Kind::Maintenance;
+        std::shared_ptr<std::atomic<bool>> cancel;
+        std::function<void(const std::atomic<bool> &)> run;
+    };
+
+    class Sink final : public core::IChangeSink
+    {
+    public:
+        explicit Sink(LibraryController &ctrl) : m_ctrl(ctrl) {}
+        void onEvents(std::span<const core::RawFsEvent> events) override
+        {
+            m_ctrl.d->handleRawEvents(&m_ctrl, events);
+        }
+        void onOverflow(core::VolumeId volume) override
+        {
+            QMetaObject::invokeMethod(
+                &m_ctrl, [ctrl = &m_ctrl, volume] { ctrl->d->enqueueOverflowCatchUp(ctrl, volume); },
+                Qt::QueuedConnection);
+        }
+        void onWatchError(core::VolumeId, std::uint32_t) override {}
+
+    private:
+        LibraryController &m_ctrl;
+    };
+
+    explicit Private(LibraryController &owner) : sink(owner) {}
+
+    // Worker thread and serialized job queue.
+    std::mutex jobMutex;
+    std::condition_variable jobCv;
+    std::deque<Job> jobQueue;
+    std::shared_ptr<std::atomic<bool>> activeCancel;
+    bool workerStarted = false;
+    bool stopping = false;
+    std::thread workerThread;
+
+    // GUI-thread state.
+    QTimer *countsTimer = nullptr;
+    QTimer *updatingTimer = nullptr;
+    QTimer *coalesceTimer = nullptr;
+    QTimer *retryTimer = nullptr;
+    bool maintenanceActive = false;
+    bool updating = false;
+    int activeCatchUpJobs = 0;
+    QStringList unreadableList;
+    std::function<void(bool)> maintenanceDone;
+    std::unordered_map<QString, qint64> suppressedDeletes;
+
+    // Shared between watcher thread and GUI thread under coalescerMutex.
+    std::mutex coalescerMutex;
+    std::unordered_map<core::VolumeId, std::filesystem::path> watchedRootMap;
+    std::shared_ptr<const core::IScopePolicy> watchedPolicy;
+    Sink sink;
+
+    void ensureWorkerStarted()
+    {
+        if (workerStarted)
+            return;
+        workerStarted = true;
+        workerThread = std::thread([this] { workerLoop(); });
+    }
+
+    void workerLoop()
+    {
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock lock(jobMutex);
+                jobCv.wait(lock, [this] { return stopping || !jobQueue.empty(); });
+                if (jobQueue.empty())
+                    return;
+                job = std::move(jobQueue.front());
+                jobQueue.pop_front();
+                activeCancel = job.cancel;
+            }
+            const bool skipped = (job.kind != Job::Kind::Maintenance)
+                && job.cancel && job.cancel->load(std::memory_order_relaxed);
+            if (job.run && !skipped)
+                job.run(*job.cancel);
+            {
+                std::lock_guard lock(jobMutex);
+                activeCancel.reset();
+            }
+        }
+    }
+
+    std::shared_ptr<std::atomic<bool>> enqueueJob(Job::Kind kind,
+                                                  std::function<void(const std::atomic<bool> &)> fn)
+    {
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        {
+            std::lock_guard lock(jobMutex);
+            if (stopping)
+                return cancel;
+            ensureWorkerStarted();
+            jobQueue.push_back(Job{kind, cancel, std::move(fn)});
+        }
+        jobCv.notify_one();
+        return cancel;
+    }
+
+    void cancelAll()
+    {
+        std::lock_guard lock(jobMutex);
+        if (activeCancel)
+            activeCancel->store(true, std::memory_order_release);
+        for (Job &j : jobQueue) {
+            if (j.kind != Job::Kind::Maintenance && j.cancel)
+                j.cancel->store(true, std::memory_order_release);
+        }
+    }
+
+    /// Reads the kept counts again. The state follows the counts unless a scan runs.
+    /// Returns true when the state changed.
+    bool reloadCounts(LibraryController *q)
+    {
+        if (q->m_services.reader)
+            q->m_counts = q->m_services.reader->counts();
+        if (q->m_state == State::Scanning)
+            return false;
+        const State before = q->m_state;
+        q->updateState();
+        return before != q->m_state;
+    }
+
+    /// Runs \p job with a fresh writer on the serialized worker; \p done runs on the GUI thread.
+    bool startMaintenance(LibraryController *q, std::function<bool(core::ILibraryWriter &)> job,
+                          std::function<void(bool)> done)
+    {
+        if (q->m_state == State::Scanning || maintenanceActive || !q->m_services.makeWriter)
+            return false;
+        maintenanceActive = true;
+        maintenanceDone = std::move(done);
+        enqueueJob(Job::Kind::Maintenance,
+                   [q, makeWriter = q->m_services.makeWriter, job = std::move(job)](
+                       const std::atomic<bool> &) {
+                       bool ok = false;
+                       {
+                           std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
+                           ok = writer && job(*writer);
+                       } // destroyed on worker thread
+                       QMetaObject::invokeMethod(
+                           q, [q, ok] { q->d->finishMaintenance(ok); }, Qt::QueuedConnection);
+                   });
+        return true;
+    }
+
+    void finishMaintenance(bool ok)
+    {
+        maintenanceActive = false;
+        std::function<void(bool)> done = std::move(maintenanceDone);
+        maintenanceDone = nullptr;
+        if (done)
+            done(ok);
+    }
+
+    std::vector<std::pair<ScanRoot, bool>> resolveConfiguredRoots(
+        const LibraryController *q,
+        std::shared_ptr<const core::IScopePolicy> &policyOut) const
+    {
+        std::vector<std::pair<ScanRoot, bool>> out;
+        if (q->m_services.plan) {
+            for (const DriveChoice &drive : q->m_services.plan->drives())
+                out.emplace_back(drive.root, drive.included);
+            policyOut = q->m_services.plan->policy();
+        } else {
+            for (const ScanRoot &root : q->m_services.roots)
+                out.emplace_back(root, true);
+            if (q->m_services.policy) {
+                const core::IScopePolicy *raw = q->m_services.policy;
+                policyOut = std::shared_ptr<const core::IScopePolicy>(raw, [](const core::IScopePolicy *) {});
+            }
+        }
+        return out;
+    }
+
+    void syncWatchedVolumes(LibraryController *q)
+    {
+        if (q->m_state == State::Scanning)
+            return;
+        std::shared_ptr<const core::IScopePolicy> policy;
+        const auto configured = resolveConfiguredRoots(q, policy);
+        std::vector<std::pair<core::VolumeId, std::filesystem::path>> watchList;
+        std::unordered_map<core::VolumeId, std::filesystem::path> newRootMap;
+
+        if (q->m_services.reader) {
+            for (const core::VolumeSummary &vol : q->m_services.reader->volumes()) {
+                for (const auto &[root, included] : configured) {
+                    if (included && detail::sameVolume(root.volume, vol.info)) {
+                        watchList.emplace_back(vol.id, root.path);
+                        newRootMap.emplace(vol.id, root.path);
+                        break;
+                    }
+                }
+            }
+        }
+        {
+            std::lock_guard lock(coalescerMutex);
+            watchedRootMap = std::move(newRootMap);
+            watchedPolicy = std::move(policy);
+        }
+        if (q->m_services.changeSource)
+            q->m_services.changeSource->setWatchedVolumes(watchList);
+    }
+
+    void handleRawEvents(LibraryController *q, std::span<const core::RawFsEvent> events)
+    {
+        if (!q->m_services.coalescer || events.empty())
+            return;
+        bool needTimer = false;
+        {
+            std::lock_guard lock(coalescerMutex);
+            q->m_services.coalescer->push(events, watchedRootMap, watchedPolicy.get());
+            needTimer = q->m_services.coalescer->hasPending();
+        }
+        if (needTimer) {
+            QMetaObject::invokeMethod(
+                q, [q] { q->d->scheduleCoalesceTimer(q); }, Qt::QueuedConnection);
+        }
+    }
+
+    void scheduleCoalesceTimer(LibraryController *q)
+    {
+        if (stopping || q->m_state == State::Scanning)
+            return;
+        if (!coalesceTimer) {
+            coalesceTimer = new QTimer(q);
+            coalesceTimer->setSingleShot(true);
+            coalesceTimer->setInterval(kCoalesceIntervalMs);
+            QObject::connect(coalesceTimer, &QTimer::timeout, q, [q] { q->d->flushLiveChanges(q); });
+        }
+        if (!coalesceTimer->isActive())
+            coalesceTimer->start();
+    }
+
+    void scheduleRetryTimer(LibraryController *q)
+    {
+        if (stopping || !q->m_services.coalescer)
+            return;
+        int delay = -1;
+        {
+            std::lock_guard lock(coalescerMutex);
+            delay = q->m_services.coalescer->nextRetryDelayMs(q->nowMs());
+        }
+        if (delay < 0)
+            return;
+        if (!retryTimer) {
+            retryTimer = new QTimer(q);
+            retryTimer->setSingleShot(true);
+            QObject::connect(retryTimer, &QTimer::timeout, q, [q] { q->d->flushRetries(q); });
+        }
+        retryTimer->start(std::max(1, delay));
+    }
+
+    void filterSuppressedDeletes(LibraryController *q,
+                                 std::vector<core::CoalescedVolumeBatch> &batches,
+                                 const std::unordered_map<core::VolumeId, std::filesystem::path> &roots)
+    {
+        const qint64 now = q->nowMs();
+        for (auto it = suppressedDeletes.begin(); it != suppressedDeletes.end();) {
+            if (it->second <= now)
+                it = suppressedDeletes.erase(it);
+            else
+                ++it;
+        }
+        if (suppressedDeletes.empty())
+            return;
+        for (core::CoalescedVolumeBatch &b : batches) {
+            const auto rit = roots.find(b.volume);
+            if (rit == roots.end())
+                continue;
+            const std::u16string root16 = rit->second.u16string();
+            std::erase_if(b.removedRelPaths, [&](const std::u16string &rel) {
+                return suppressedDeletes.count(foldRelPath(root16, rel)) != 0;
+            });
+        }
+        std::erase_if(batches, [](const core::CoalescedVolumeBatch &b) {
+            return b.changedRelPaths.empty() && b.removedRelPaths.empty();
+        });
+    }
+
+    void dispatchLiveBatches(LibraryController *q, std::vector<core::CoalescedVolumeBatch> batches)
+    {
+        if (batches.empty() || !q->m_services.makeWriter || !q->m_services.journalSync)
+            return;
+        std::unordered_map<core::VolumeId, std::filesystem::path> rootMap;
+        std::shared_ptr<const core::IScopePolicy> policy;
+        {
+            std::lock_guard lock(coalescerMutex);
+            rootMap = watchedRootMap;
+            policy = watchedPolicy;
+        }
+        if (!policy) {
+            resolveConfiguredRoots(q, policy);
+            if (!policy)
+                return;
+        }
+        filterSuppressedDeletes(q, batches, rootMap);
+        if (batches.empty())
+            return;
+
+        enqueueJob(
+            Job::Kind::LiveDelta,
+            [q, batches = std::move(batches), rootMap = std::move(rootMap),
+             policy = std::move(policy), makeWriter = q->m_services.makeWriter,
+             journalSync = q->m_services.journalSync](const std::atomic<bool> &cancel) {
+                core::CategoryMask touched = 0;
+                std::vector<std::pair<core::VolumeId, std::vector<std::u16string>>> retries;
+                {
+                    std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
+                    if (writer) {
+                        for (const core::CoalescedVolumeBatch &batch : batches) {
+                            if (cancel.load(std::memory_order_relaxed))
+                                break;
+                            const auto rit = rootMap.find(batch.volume);
+                            if (rit == rootMap.end())
+                                continue;
+                            std::vector<std::u16string> locked;
+                            const core::IndexDelta delta = journalSync->resolvePaths(
+                                batch.volume, rit->second, batch.changedRelPaths,
+                                batch.removedRelPaths, *policy,
+                                [&](std::span<const std::u16string> segs) {
+                                    return writer->findFileIdByPath(batch.volume, segs);
+                                },
+                                locked, cancel);
+                            if (!locked.empty())
+                                retries.emplace_back(batch.volume, std::move(locked));
+                            const core::DeltaApplyResult applied = writer->applyDelta(delta);
+                            if (applied.ok)
+                                touched |= applied.touchedCategories;
+                        }
+                    }
+                }
+                QMetaObject::invokeMethod(
+                    q,
+                    [q, touched, retries = std::move(retries)]() mutable {
+                        q->d->onLiveDeltaFinished(q, touched, std::move(retries));
+                    },
+                    Qt::QueuedConnection);
+            });
+    }
+
+    void flushLiveChanges(LibraryController *q)
+    {
+        if (!q->m_services.coalescer || q->m_state == State::Scanning)
+            return;
+        std::vector<core::CoalescedVolumeBatch> batches;
+        {
+            std::lock_guard lock(coalescerMutex);
+            batches = q->m_services.coalescer->takePending();
+        }
+        dispatchLiveBatches(q, std::move(batches));
+    }
+
+    void flushRetries(LibraryController *q)
+    {
+        if (!q->m_services.coalescer || q->m_state == State::Scanning)
+            return;
+        std::vector<core::CoalescedVolumeBatch> batches;
+        {
+            std::lock_guard lock(coalescerMutex);
+            batches = q->m_services.coalescer->takeDueRetries(q->nowMs());
+        }
+        dispatchLiveBatches(q, std::move(batches));
+        scheduleRetryTimer(q);
+    }
+
+    void onLiveDeltaFinished(
+        LibraryController *q,
+        core::CategoryMask touched,
+        std::vector<std::pair<core::VolumeId, std::vector<std::u16string>>> retries)
+    {
+        if (!retries.empty() && q->m_services.coalescer) {
+            const qint64 now = q->nowMs();
+            {
+                std::lock_guard lock(coalescerMutex);
+                for (const auto &[volId, paths] : retries)
+                    q->m_services.coalescer->scheduleRetries(volId, paths, now);
+            }
+            scheduleRetryTimer(q);
+        }
+        if (touched != 0) {
+            const bool stateChangedNow = reloadCounts(q);
+            emit q->countsChanged();
+            if (stateChangedNow)
+                emit q->stateChanged();
+            emit q->libraryMutated(quint32(touched));
+        }
+    }
+
+    void enqueueCatchUp(LibraryController *q, core::VolumeId targetVolumeId)
+    {
+        if (q->m_state == State::Scanning || !q->m_services.makeWriter || !q->m_services.reader
+            || !q->m_services.journalSync) {
+            return;
+        }
+        std::shared_ptr<const core::IScopePolicy> policy;
+        const auto configured = resolveConfiguredRoots(q, policy);
+        if (!policy)
+            return;
+
+        std::vector<CatchUpTarget> targets;
+        for (const core::VolumeSummary &vol : q->m_services.reader->volumes()) {
+            if (targetVolumeId != 0 && vol.id != targetVolumeId)
+                continue;
+            for (const auto &[root, included] : configured) {
+                if (included && detail::sameVolume(root.volume, vol.info)) {
+                    CatchUpTarget t;
+                    t.summary = vol;
+                    t.rootPath = root.path;
+                    if (vol.journal.journalId == 0)
+                        t.stamps = q->m_services.reader->folderStamps(vol.id);
+                    targets.push_back(std::move(t));
+                    break;
+                }
+            }
+        }
+        if (targets.empty()) {
+            syncWatchedVolumes(q);
+            return;
+        }
+
+        ++activeCatchUpJobs;
+        if (activeCatchUpJobs == 1 && !updating) {
+            if (!updatingTimer) {
+                updatingTimer = new QTimer(q);
+                updatingTimer->setSingleShot(true);
+                updatingTimer->setInterval(kUpdatingThresholdMs);
+                QObject::connect(updatingTimer, &QTimer::timeout, q, [q] {
+                    if (q->d->activeCatchUpJobs > 0 && !q->d->updating) {
+                        q->d->updating = true;
+                        emit q->updatingChanged();
+                    }
+                });
+            }
+            updatingTimer->start();
+        }
+
+        enqueueJob(
+            Job::Kind::CatchUp,
+            [q, targets = std::move(targets), policy = std::move(policy),
+             makeWriter = q->m_services.makeWriter, journalSync = q->m_services.journalSync,
+             scanner = q->m_services.scanner](const std::atomic<bool> &cancel) {
+                core::CategoryMask touched = 0;
+                {
+                    std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
+                    if (writer) {
+                        for (const CatchUpTarget &t : targets) {
+                            if (cancel.load(std::memory_order_relaxed))
+                                break;
+                            core::CatchUpResult res;
+                            if (t.summary.journal.journalId != 0) {
+                                res = journalSync->computeCatchUp(t.summary.id, t.rootPath,
+                                                                  t.summary.journal, *policy, cancel);
+                            } else {
+                                res = journalSync->computeFolderMtimeCatchUp(
+                                    t.summary.id, t.rootPath, t.stamps, *policy, cancel);
+                            }
+                            if (res.status == core::CatchUpStatus::AppliedDelta) {
+                                const core::DeltaApplyResult applied = writer->applyDelta(res.delta);
+                                if (applied.ok)
+                                    touched |= applied.touchedCategories;
+                            } else if (res.status == core::CatchUpStatus::NeedsFullRescan
+                                       && scanner && !cancel.load(std::memory_order_relaxed)) {
+                                const auto anchor = journalSync->queryAnchor(t.rootPath);
+                                const core::VolumeId vid = writer->beginVolume(t.summary.info);
+                                if (vid != 0) {
+                                    SilentScanSink sink(*writer, vid);
+                                    const core::ScanSummary sum =
+                                        scanner->scan(t.rootPath, *policy, sink, cancel);
+                                    if (!sum.cancelled) {
+                                        if (anchor)
+                                            writer->setVolumeJournal(vid, *anchor);
+                                        writer->finishVolume(vid);
+                                    }
+                                    touched |= 0xFFFFFFFFu;
+                                }
+                            }
+                        }
+                    }
+                }
+                QMetaObject::invokeMethod(
+                    q, [q, touched] { q->d->onCatchUpFinished(q, touched); }, Qt::QueuedConnection);
+            });
+    }
+
+    void enqueueOverflowCatchUp(LibraryController *q, core::VolumeId volume)
+    {
+        if (q->m_services.coalescer) {
+            std::lock_guard lock(coalescerMutex);
+            q->m_services.coalescer->clearVolume(volume);
+        }
+        enqueueCatchUp(q, volume);
+    }
+
+    void onCatchUpFinished(LibraryController *q, core::CategoryMask touched)
+    {
+        activeCatchUpJobs = std::max(0, activeCatchUpJobs - 1);
+        if (activeCatchUpJobs == 0) {
+            if (updatingTimer)
+                updatingTimer->stop();
+            if (updating) {
+                updating = false;
+                emit q->updatingChanged();
+            }
+        }
+        if (touched != 0) {
+            const bool stateChangedNow = reloadCounts(q);
+            emit q->countsChanged();
+            if (stateChangedNow)
+                emit q->stateChanged();
+            emit q->libraryMutated(quint32(touched));
+        }
+        syncWatchedVolumes(q);
+    }
+};
+
+LibraryController::LibraryController(Services services, Preferences &preferences, QObject *parent)
+    : QObject(parent), m_services(std::move(services)), m_preferences(preferences),
+      d(std::make_unique<Private>(*this))
+{
+    if (m_services.reader)
+        m_counts = m_services.reader->counts();
+    updateState();
+
+    d->countsTimer = new QTimer(this);
+    d->countsTimer->setSingleShot(true);
+    d->countsTimer->setInterval(kCountsIntervalMs);
+    connect(d->countsTimer, &QTimer::timeout, this, [this] { publishCounts(); });
+
+    connect(&m_preferences, &Preferences::languageChanged, this, [this] {
+        emit languageChanged();
+        emit progressChanged();
+    });
+}
+
+LibraryController::~LibraryController()
+{
+    if (m_services.changeSource)
+        m_services.changeSource->stop();
+    if (d->countsTimer)
+        d->countsTimer->stop();
+    if (d->updatingTimer)
+        d->updatingTimer->stop();
+    if (d->coalesceTimer)
+        d->coalesceTimer->stop();
+    if (d->retryTimer)
+        d->retryTimer->stop();
+    d->cancelAll();
+    {
+        std::lock_guard lock(d->jobMutex);
+        d->stopping = true;
+    }
+    d->jobCv.notify_all();
+    if (d->workerThread.joinable())
+        d->workerThread.join();
+}
+
+bool LibraryController::updating() const
+{
+    return d->updating;
+}
+
+core::IChangeSink &LibraryController::changeSink()
+{
+    return d->sink;
+}
+
+void LibraryController::setChangeSource(core::IChangeSource *source)
+{
+    m_services.changeSource = source;
+}
+
+QString LibraryController::foundFilesText() const
+{
+    return locale::formatCount(m_foundFiles, language());
+}
+
+QStringList LibraryController::rootNames() const
+{
+    QStringList names;
+    if (m_services.plan) {
+        for (const DriveChoice &drive : m_services.plan->drives()) {
+            if (drive.included)
+                names.append(toQString(drive.root.volume.rootPath));
+        }
+        return names;
+    }
+    for (const ScanRoot &root : m_services.roots)
+        names.append(toQString(root.volume.rootPath));
+    return names;
+}
+
+QStringList LibraryController::unreadableList() const
+{
+    return d->unreadableList;
+}
+
+QVariantList LibraryController::quickFolders() const
+{
+    QVariantList out;
+    out.reserve(qsizetype(m_services.quickFolders.size()));
+    for (const QuickFolderInfo &folder : m_services.quickFolders) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), folder.id},
+            {QStringLiteral("name"), folder.displayName},
+            {QStringLiteral("path"), folder.path},
+        });
+    }
+    return out;
+}
+
+IScanPlan *LibraryController::plan() const
+{
+    return m_services.plan;
+}
+
+const LibraryController::Services &LibraryController::services() const
+{
+    return m_services;
+}
+
+qint64 LibraryController::nowMs() const
+{
+    return m_services.nowMs ? m_services.nowMs() : QDateTime::currentMSecsSinceEpoch();
+}
+
+QString LibraryController::formatDriveLabel(const QString &label, const QString &rootPath)
+{
+    QString shortRoot = rootPath;
+    if (shortRoot.size() == 3 && shortRoot[1] == QLatin1Char(':') && shortRoot[2] == QLatin1Char('\\'))
+        shortRoot.chop(1);
+    if (!label.isEmpty() && !shortRoot.isEmpty())
+        return QStringLiteral("%1 (%2)").arg(label, shortRoot);
+    return !shortRoot.isEmpty() ? shortRoot : label;
+}
+
+std::unordered_map<core::VolumeId, LibraryController::VolumePresentation>
+LibraryController::volumePresentationMap() const
+{
+    std::unordered_map<core::VolumeId, VolumePresentation> out;
+    if (!m_services.reader)
+        return out;
+
+    std::vector<core::VolumeInfo> connectedDrives;
+    if (m_services.plan) {
+        const std::vector<DriveChoice> drives = m_services.plan->drives();
+        connectedDrives.reserve(drives.size());
+        for (const DriveChoice &choice : drives)
+            connectedDrives.push_back(choice.root.volume);
+    } else {
+        connectedDrives.reserve(m_services.roots.size());
+        for (const ScanRoot &root : m_services.roots)
+            connectedDrives.push_back(root.volume);
+    }
+
+    for (const core::VolumeSummary &summary : m_services.reader->volumes()) {
+        VolumePresentation entry;
+        std::u16string label16 = summary.info.label;
+        for (const core::VolumeInfo &drive : connectedDrives) {
+            if (detail::sameVolume(drive, summary.info)) {
+                entry.connected = true;
+                if (!drive.label.empty())
+                    label16 = drive.label;
+                break;
+            }
+        }
+        entry.label = formatDriveLabel(toQString(label16), toQString(summary.info.rootPath));
+        out.emplace(summary.id, std::move(entry));
+    }
+    return out;
+}
+
+locale::Language LibraryController::language() const
+{
+    return m_preferences.language() == QLatin1String("fa") ? locale::Language::Persian
+                                                           : locale::Language::English;
+}
+
+/// Receives the records of one root on the scan thread: stores them and reports file counts.
+class LibraryController::ScanWorker final : public core::IScanSink
+{
+public:
+    ScanWorker(LibraryController *controller, core::ILibraryWriter &writer, core::VolumeId volume,
+               qint64 &unreadable, QStringList &unreadablePaths)
+        : m_controller(controller), m_writer(writer), m_volume(volume), m_unreadable(unreadable),
+          m_paths(unreadablePaths)
+    {
+    }
+
+    void onRecords(std::span<const core::ScanRecord> batch) override
+    {
+        if (!m_writer.appendBatch(m_volume, batch))
+            return;
+        qint64 files = 0;
+        for (const core::ScanRecord &record : batch) {
+            if (record.category != core::Category::Folder)
+                ++files;
+        }
+        LibraryController *controller = m_controller;
+        QMetaObject::invokeMethod(
+            controller, [controller, files] { controller->onBatchStored(files); },
+            Qt::QueuedConnection);
+    }
+
+    void onUnreadable(const std::filesystem::path &folder, core::ScanIssue, std::uint32_t) override
+    {
+        ++m_unreadable;
+        if (m_paths.size() < kMaxUnreadableListed)
+            m_paths.append(toQString(folder.u16string()));
+    }
+
+private:
+    LibraryController *m_controller;
+    core::ILibraryWriter &m_writer;
+    core::VolumeId m_volume;
+    qint64 &m_unreadable;
+    QStringList &m_paths;
+};
+
+void LibraryController::startScan()
+{
+    if (m_state == State::Scanning || d->maintenanceActive || !m_services.makeWriter
+        || !m_services.scanner) {
+        return;
+    }
+
+    std::vector<ScanRoot> roots;
+    std::shared_ptr<const core::IScopePolicy> heldPolicy;
+    const core::IScopePolicy *policy = m_services.policy;
+    if (m_services.plan) {
+        for (DriveChoice &drive : m_services.plan->drives()) {
+            if (drive.included)
+                roots.push_back(std::move(drive.root));
+        }
+        if (roots.empty())
+            return;
+        heldPolicy = m_services.plan->policy();
+        policy = heldPolicy.get();
+    } else {
+        roots = m_services.roots;
+    }
+    if (roots.empty() || !policy)
+        return;
+
+    m_foundFiles = 0;
+    m_unreadableFolders = 0;
+    d->unreadableList.clear();
+    m_state = State::Scanning;
+    if (d->coalesceTimer)
+        d->coalesceTimer->stop();
+    if (d->retryTimer)
+        d->retryTimer->stop();
+    emit stateChanged();
+    emit progressChanged();
+
+    d->enqueueJob(
+        Private::Job::Kind::FullScan,
+        [this, makeWriter = m_services.makeWriter, scanner = m_services.scanner,
+         journalSync = m_services.journalSync, policy, heldPolicy = std::move(heldPolicy),
+         roots = std::move(roots)](const std::atomic<bool> &cancel) {
+            qint64 unreadable = 0;
+            QStringList unreadablePaths;
+            {
+                std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
+                if (writer) {
+                    writer->beginScan();
+                    for (const ScanRoot &root : roots) {
+                        if (cancel.load(std::memory_order_relaxed))
+                            break;
+                        const auto anchor =
+                            journalSync ? journalSync->queryAnchor(root.path) : std::nullopt;
+                        const core::VolumeId id = writer->beginVolume(root.volume);
+                        if (id == 0)
+                            continue;
+                        if (m_services.coalescer) {
+                            std::lock_guard lock(d->coalescerMutex);
+                            m_services.coalescer->clearVolume(id);
+                        }
+                        ScanWorker worker(this, *writer, id, unreadable, unreadablePaths);
+                        const core::ScanSummary summary =
+                            scanner->scan(root.path, *policy, worker, cancel);
+                        if (!summary.cancelled) {
+                            if (anchor)
+                                writer->setVolumeJournal(id, *anchor);
+                            writer->finishVolume(id);
+                        }
+                    }
+                    writer->endScan();
+                }
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, unreadable, paths = std::move(unreadablePaths)] {
+                    d->unreadableList = paths;
+                    onScanFinished(unreadable);
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void LibraryController::cancelScan()
+{
+    std::lock_guard lock(d->jobMutex);
+    if (d->activeCancel)
+        d->activeCancel->store(true, std::memory_order_release);
+    for (Private::Job &j : d->jobQueue) {
+        if (j.kind == Private::Job::Kind::FullScan && j.cancel)
+            j.cancel->store(true, std::memory_order_release);
+    }
+}
+
+namespace {
+
+LibraryController::OpenOutcome performEntryAction(
+    LibraryController *controller,
+    const LibraryController::Services &services,
+    qint64 entryId,
+    const std::function<LibraryController::OpenOutcome(const std::u16string &)> &action)
+{
+    const std::u16string path =
+        services.reader ? services.reader->fullPath(entryId) : std::u16string();
+    if (path.empty())
+        return LibraryController::OpenOutcome::NotFound;
+
+    const std::vector<core::VolumeSummary> volumes =
+        services.reader ? services.reader->volumes() : std::vector<core::VolumeSummary>();
+    std::vector<core::VolumeInfo> candidates;
+    for (const core::VolumeSummary &summary : volumes) {
+        if (detail::pathIsOnRoot(path, summary.info.rootPath))
+            candidates.push_back(summary.info);
+    }
+
+    if (candidates.size() == 1) {
+        const core::VolumeInfo &info = candidates.front();
+        bool connected = false;
+        if (services.plan) {
+            for (const DriveChoice &choice : services.plan->drives()) {
+                if (detail::sameVolume(choice.root.volume, info)) {
+                    connected = true;
+                    break;
+                }
+            }
+        } else {
+            for (const ScanRoot &root : services.roots) {
+                if (detail::sameVolume(root.volume, info)) {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+
+        if (!connected)
+            return LibraryController::OpenOutcome::DriveNotConnected;
+
+        const LibraryController::OpenOutcome outcome =
+            action ? action(path) : LibraryController::OpenOutcome::Failed;
+        if (outcome == LibraryController::OpenOutcome::NotFound)
+            controller->forgetEntry(entryId);
+        return outcome;
+    }
+
+    return action ? action(path) : LibraryController::OpenOutcome::Failed;
+}
+
+} // namespace
+
+LibraryController::OpenOutcome LibraryController::openEntry(qint64 entryId)
+{
+    return performEntryAction(this, m_services, entryId, m_services.openFile);
+}
+
+LibraryController::OpenOutcome LibraryController::showEntryInFolder(qint64 entryId)
+{
+    return performEntryAction(this, m_services, entryId, m_services.showInFolder);
+}
+
+LibraryController::OpenOutcome LibraryController::openQuickFolder(const QString &path)
+{
+    if (path.isEmpty())
+        return OpenOutcome::NotFound;
+    if (!m_services.openFolder)
+        return OpenOutcome::Failed;
+    return m_services.openFolder(path.toStdU16String());
+}
+
+QString LibraryController::entryFolder(qint64 entryId)
+{
+    const std::u16string path =
+        m_services.reader ? m_services.reader->fullPath(entryId) : std::u16string();
+    const std::size_t cut = path.rfind(u'\\');
+    if (cut == std::u16string::npos)
+        return {};
+    const bool driveRoot = cut == 0 || (cut == 2 && path[1] == u':');
+    return QString::fromUtf16(path.data(), qsizetype(driveRoot ? cut + 1 : cut));
+}
+
+bool LibraryController::forgetEntry(qint64 entryId)
+{
+    if (m_state != State::Scanning && !d->maintenanceActive && m_services.makeWriter
+        && m_services.reader) {
+        const std::u16string fullPath = m_services.reader->fullPath(entryId);
+        if (!fullPath.empty()) {
+            d->suppressedDeletes[toQString(fullPath).toCaseFolded()] =
+                nowMs() + kSelfDeleteSuppressMs;
+        }
+    }
+    return d->startMaintenance(
+        this, [entryId](core::ILibraryWriter &writer) { return writer.removeEntry(entryId); },
+        [this, entryId](bool ok) {
+            if (!ok)
+                return;
+            const bool stateChangedNow = d->reloadCounts(this);
+            emit countsChanged();
+            if (stateChangedNow)
+                emit stateChanged();
+            emit entryForgotten(entryId);
+        });
+}
+
+bool LibraryController::removeVolume(int volumeId)
+{
+    if (m_services.coalescer) {
+        std::lock_guard lock(d->coalescerMutex);
+        m_services.coalescer->clearVolume(core::VolumeId(volumeId));
+    }
+    return d->startMaintenance(
+        this, [volumeId](core::ILibraryWriter &writer) { return writer.removeVolume(volumeId); },
+        [this](bool ok) {
+            if (!ok)
+                return;
+            const bool stateChangedNow = d->reloadCounts(this);
+            emit countsChanged();
+            if (stateChangedNow)
+                emit stateChanged();
+            emit volumesChanged();
+            d->syncWatchedVolumes(this);
+        });
+}
+
+void LibraryController::refreshLibrary()
+{
+    const bool stateChangedNow = d->reloadCounts(this);
+    emit countsChanged();
+    if (stateChangedNow)
+        emit stateChanged();
+}
+
+void LibraryController::startStartupCatchUp()
+{
+    d->enqueueCatchUp(this, 0);
+}
+
+void LibraryController::notifyDrivesChanged()
+{
+    emit volumesChanged();
+    d->syncWatchedVolumes(this);
+    d->enqueueCatchUp(this, 0);
+}
+
+void LibraryController::notifySystemResumed()
+{
+    d->enqueueCatchUp(this, 0);
+}
+
+LibraryController *LibraryController::create(QQmlEngine *, QJSEngine *)
+{
+    Q_ASSERT_X(g_instance, "LibraryController::create",
+               "setInstance() must be called before QML loads");
+    QJSEngine::setObjectOwnership(g_instance, QJSEngine::CppOwnership);
+    return g_instance;
+}
+
+void LibraryController::setInstance(LibraryController *instance)
+{
+    g_instance = instance;
+}
+
+LibraryController *LibraryController::instance()
+{
+    return g_instance;
+}
+
+void LibraryController::onBatchStored(qint64 filesInBatch)
+{
+    if (m_state != State::Scanning)
+        return;
+    m_foundFiles += filesInBatch;
+    emit progressChanged();
+    if (!d->countsTimer->isActive())
+        d->countsTimer->start();
+}
+
+void LibraryController::onScanFinished(qint64 unreadableFolders)
+{
+    d->countsTimer->stop();
+
+    if (m_services.reader)
+        m_counts = m_services.reader->counts();
+    m_unreadableFolders = unreadableFolders;
+    updateState();
+    emit countsChanged();
+    emit stateChanged();
+    emit progressChanged();
+    emit volumesChanged();
+    d->syncWatchedVolumes(this);
+}
+
+void LibraryController::publishCounts()
+{
+    if (!m_services.reader)
+        return;
+    const core::LibraryCounts fresh = m_services.reader->counts();
+    if (fresh == m_counts)
+        return;
+    m_counts = fresh;
+    emit countsChanged();
+}
+
+void LibraryController::updateState()
+{
+    bool any = m_counts.totalFiles() > 0;
+    for (const std::int64_t n : m_counts.entries)
+        any = any || n > 0;
+    m_state = any ? State::Ready : State::Empty;
+}
+
+} // namespace accio::ui

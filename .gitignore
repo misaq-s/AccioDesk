@@ -1,0 +1,30 @@
+# Build output (agents use build-agent/, Qt Creator uses build/)
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+Testing/
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.qmlc
+*.jsc
+
+# IDE and local files
+.vs/
+.vscode/
+.idea/
+*.user
+*.tmp
+*.bak
+
+# Benchmark results (machine specific)
+bench/results/

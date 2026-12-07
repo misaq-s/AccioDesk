@@ -1,0 +1,698 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.1" language="fa" sourcelanguage="en">
+<context>
+    <name>Main</name>
+    <message>
+        <source>Home</source>
+        <translation>خانه</translation>
+    </message>
+    <message>
+        <source>Your files by type, from all drives, will appear here.</source>
+        <translation>فایل‌های شما به تفکیک نوع، از همه‌ی درایوها، اینجا نمایش داده می‌شوند.</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>جستجو</translation>
+    </message>
+    <message>
+        <source>Search file names on all your drives.</source>
+        <translation>نام فایل‌ها را در همه‌ی درایوهایتان جستجو کنید.</translation>
+    </message>
+    <message>
+        <source>Space</source>
+        <translation>فضا</translation>
+    </message>
+    <message>
+        <source>See how much space each type of file uses.</source>
+        <translation>ببینید هر نوع فایل چقدر فضا گرفته است.</translation>
+    </message>
+    <message>
+        <source>Drives and folders</source>
+        <translation>درایوها و پوشه‌ها</translation>
+    </message>
+    <message>
+        <source>Choose which drives and folders are in your library.</source>
+        <translation>انتخاب کنید کدام درایوها و پوشه‌ها در کتابخانه‌ی شما باشند.</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>تنظیمات</translation>
+    </message>
+    <message>
+        <source>Expand navigation</source>
+        <translation>باز کردن پنل ناوبری</translation>
+    </message>
+    <message>
+        <source>Collapse navigation</source>
+        <translation>بستن پنل ناوبری</translation>
+    </message>
+</context>
+<context>
+    <name>PlaceholderPage</name>
+    <message>
+        <source>This page is not built yet.</source>
+        <translation>این صفحه هنوز ساخته نشده است.</translation>
+    </message>
+</context>
+<context>
+    <name>SettingsPage</name>
+    <message>
+        <source>Back</source>
+        <translation>بازگشت</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>تنظیمات</translation>
+    </message>
+    <message>
+        <source>Color scheme</source>
+        <translation>رنگ‌بندی</translation>
+    </message>
+    <message>
+        <source>Anodized Jade</source>
+        <translation>یشمی آنودایز</translation>
+    </message>
+    <message>
+        <source>Warm &amp; Friendly</source>
+        <translation>گرم و صمیمی</translation>
+    </message>
+    <message>
+        <source>Theme</source>
+        <translation>پوسته</translation>
+    </message>
+    <message>
+        <source>Same as Windows</source>
+        <translation>مانند ویندوز</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>تیره</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>روشن</translation>
+    </message>
+    <message>
+        <source>Language</source>
+        <translation>زبان</translation>
+    </message>
+</context>
+<context>
+    <name>CategoryInfo</name>
+    <message>
+        <source>Recent</source>
+        <translation>اخیر</translation>
+    </message>
+    <message>
+        <source>All files</source>
+        <translation>همه فایل‌ها</translation>
+    </message>
+    <message>
+        <source>Photos</source>
+        <translation>عکس‌ها</translation>
+    </message>
+    <message>
+        <source>Videos</source>
+        <translation>ویدیوها</translation>
+    </message>
+    <message>
+        <source>Music</source>
+        <translation>موسیقی</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>اسناد</translation>
+    </message>
+    <message>
+        <source>Archives</source>
+        <translation>فشرده‌ها</translation>
+    </message>
+    <message>
+        <source>More</source>
+        <translation>بیشتر</translation>
+    </message>
+</context>
+<context>
+    <name>HomePage</name>
+    <message>
+        <source>Your desk</source>
+        <translation>میز شما</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>تنظیمات</translation>
+    </message>
+    <message>
+        <source>Search files</source>
+        <translation>جستجوی فایل‌ها</translation>
+    </message>
+    <message>
+        <source>AccioDesk will look for your files here:</source>
+        <translation>AccioDesk فایل‌های شما را اینجا جستجو می‌کند:</translation>
+    </message>
+    <message>
+        <source>No drive was found.</source>
+        <translation>هیچ درایوی پیدا نشد.</translation>
+    </message>
+    <message>
+        <source>System and program folders are skipped. AccioDesk only reads: nothing is changed, and nothing leaves this computer.</source>
+        <translation>پوشه‌های سیستم و برنامه‌ها نادیده گرفته می‌شوند. AccioDesk فقط می‌خواند: هیچ چیز تغییر نمی‌کند و هیچ چیز از این رایانه خارج نمی‌شود.</translation>
+    </message>
+    <message>
+        <source>Start</source>
+        <translation>شروع</translation>
+    </message>
+    <message>
+        <source>%1 (unplugged)</source>
+        <translation>%1 (قطع است)</translation>
+    </message>
+    <message>
+        <source>Looking for files… %1 found</source>
+        <translation>در حال جستجوی فایل‌ها… %1 فایل پیدا شد</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>توقف</translation>
+    </message>
+    <message>
+        <source>%1 folders could not be read.</source>
+        <translation>خواندن %1 پوشه ممکن نبود.</translation>
+    </message>
+    <message>
+        <source>Library is up to date</source>
+        <translation>کتابخانه به‌روز است</translation>
+    </message>
+    <message>
+        <source>Recent files</source>
+        <translation>فایل‌های اخیر</translation>
+    </message>
+    <message>
+        <source>See all</source>
+        <translation>مشاهده همه</translation>
+    </message>
+    <message>
+        <source>Looking…</source>
+        <translation>در حال جستجو…</translation>
+    </message>
+    <message>
+        <source>%1, looking for files</source>
+        <translation>%1، در حال جستجوی فایل‌ها</translation>
+    </message>
+    <message>
+        <source>%1, %2 files</source>
+        <translation>%1، %2 فایل</translation>
+    </message>
+    <message>
+        <source>This file is on drive %1, which is not connected. Connect the drive to open the file.</source>
+        <translation>این فایل روی درایو %1 است که الان وصل نیست. برای باز کردن فایل، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>This file was not found. It may have been moved or deleted.</source>
+        <translation>این فایل پیدا نشد. ممکن است جابه‌جا یا حذف شده باشد.</translation>
+    </message>
+    <message>
+        <source>Windows has no program for this type of file.</source>
+        <translation>ویندوز برنامه‌ای برای این نوع فایل ندارد.</translation>
+    </message>
+    <message>
+        <source>The file could not be opened.</source>
+        <translation>فایل باز نشد.</translation>
+    </message>
+</context>
+<context>
+    <name>LibraryPulsePanel</name>
+    <message>
+        <source>Library pulse</source>
+        <translation>وضعیت کتابخانه</translation>
+    </message>
+    <message>
+        <source>Space</source>
+        <translation>فضا</translation>
+    </message>
+    <message>
+        <source>Open Space</source>
+        <translation>جزئیات فضا</translation>
+    </message>
+    <message>
+        <source>Drives</source>
+        <translation>درایوها</translation>
+    </message>
+    <message>
+        <source>Manage</source>
+        <translation>مدیریت</translation>
+    </message>
+    <message>
+        <source>Unplugged</source>
+        <translation>قطع</translation>
+    </message>
+    <message>
+        <source>Not in the library</source>
+        <translation>در کتابخانه نیست</translation>
+    </message>
+    <message>
+        <source>Connected</source>
+        <translation>متصل</translation>
+    </message>
+    <message>
+        <source>Scan again</source>
+        <translation>پویش دوباره</translation>
+    </message>
+    <message>
+        <source>A scan is already running.</source>
+        <translation>یک پویش هم‌اکنون در حال اجراست.</translation>
+    </message>
+    <message>
+        <source>Quick folders</source>
+        <translation>پوشه‌های سریع</translation>
+    </message>
+    <message>
+        <source>Downloads</source>
+        <translation>دانلودها</translation>
+    </message>
+    <message>
+        <source>Desktop</source>
+        <translation>دسکتاپ</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>اسناد</translation>
+    </message>
+    <message>
+        <source>Telegram Desktop</source>
+        <translation>تلگرام دسکتاپ</translation>
+    </message>
+</context>
+<context>
+    <name>CategoryPage</name>
+    <message>
+        <source>Changed in the last %1 days</source>
+        <translation>تغییر کرده در %1 روز گذشته</translation>
+    </message>
+    <message>
+        <source>This file was not found. It may have been moved or deleted.</source>
+        <translation>این فایل پیدا نشد. ممکن است جابه‌جا یا حذف شده باشد.</translation>
+    </message>
+    <message>
+        <source>This file is on drive %1, which is not connected. Connect the drive to open the file.</source>
+        <translation>این فایل روی درایو %1 است که الان وصل نیست. برای باز کردن فایل، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>Windows has no program for this type of file.</source>
+        <translation>ویندوز برنامه‌ای برای این نوع فایل ندارد.</translation>
+    </message>
+    <message>
+        <source>The file could not be opened.</source>
+        <translation>فایل باز نشد.</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>بازگشت</translation>
+    </message>
+    <message>
+        <source>%1 files</source>
+        <translation>%1 فایل</translation>
+    </message>
+    <message>
+        <source>No files here yet.</source>
+        <translation>هنوز فایلی اینجا نیست.</translation>
+    </message>
+    <message>
+        <source>AccioDesk is still looking for files.</source>
+        <translation>AccioDesk هنوز در حال جستجوی فایل‌هاست.</translation>
+    </message>
+    <message>
+        <source>Start from the Home page to build your library.</source>
+        <translation>برای ساختن کتابخانه از صفحه‌ی خانه شروع کنید.</translation>
+    </message>
+</context>
+<context>
+    <name>ProgramDialog</name>
+    <message>
+        <source>Open this program?</source>
+        <translation>این برنامه باز شود؟</translation>
+    </message>
+    <message>
+        <source>%1 is a program. Open it only if you trust where it came from.</source>
+        <translation>%1 یک برنامه است. فقط اگر به منبع آن اعتماد دارید آن را باز کنید.</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>باز کردن</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>انصراف</translation>
+    </message>
+</context>
+<context>
+    <name>RemoveDriveDialog</name>
+    <message>
+        <source>Remove %1 from the library?</source>
+        <translation>%1 از کتابخانه حذف شود؟</translation>
+    </message>
+    <message>
+        <source>Remove this drive from the library?</source>
+        <translation>این درایو از کتابخانه حذف شود؟</translation>
+    </message>
+    <message>
+        <source>The files stay on the drive; only the list in AccioDesk is removed.</source>
+        <translation>فایل‌ها روی درایو باقی می‌مانند؛ فقط فهرست آن‌ها در AccioDesk حذف می‌شود.</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>حذف</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>انصراف</translation>
+    </message>
+</context>
+<context>
+    <name>SearchPage</name>
+    <message>
+        <source>Back</source>
+        <translation>بازگشت</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>جستجو</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>همه</translation>
+    </message>
+    <message>
+        <source>Photos</source>
+        <translation>عکس‌ها</translation>
+    </message>
+    <message>
+        <source>Videos</source>
+        <translation>ویدیوها</translation>
+    </message>
+    <message>
+        <source>Music</source>
+        <translation>موسیقی</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>اسناد</translation>
+    </message>
+    <message>
+        <source>Archives</source>
+        <translation>فشرده‌ها</translation>
+    </message>
+    <message>
+        <source>Other</source>
+        <translation>سایر</translation>
+    </message>
+    <message>
+        <source>Search file names</source>
+        <translation>جستجوی نام فایل‌ها</translation>
+    </message>
+    <message>
+        <source>%1 (%2)</source>
+        <translation>%1 (%2)</translation>
+    </message>
+    <message>
+        <source>Searching…</source>
+        <translation>در حال جستجو…</translation>
+    </message>
+    <message>
+        <source>Showing the first %1 results.</source>
+        <translation>%1 نتیجه‌ی اول نمایش داده می‌شود.</translation>
+    </message>
+    <message>
+        <source>No file name contains this text.</source>
+        <translation>هیچ نام فایلی شامل این متن نیست.</translation>
+    </message>
+    <message>
+        <source>Type a part of a file name.</source>
+        <translation>بخشی از نام فایل را بنویسید.</translation>
+    </message>
+    <message>
+        <source>Check the spelling, or try a shorter part of the name.</source>
+        <translation>املا را بررسی کنید یا بخش کوتاه‌تری از نام را امتحان کنید.</translation>
+    </message>
+    <message>
+        <source>This file was not found. It may have been moved or deleted.</source>
+        <translation>این فایل پیدا نشد. ممکن است جابه‌جا یا حذف شده باشد.</translation>
+    </message>
+    <message>
+        <source>This file is on drive %1, which is not connected. Connect the drive to open the file.</source>
+        <translation>این فایل روی درایو %1 است که الان وصل نیست. برای باز کردن فایل، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>Windows has no program for this type of file.</source>
+        <translation>ویندوز برنامه‌ای برای این نوع فایل ندارد.</translation>
+    </message>
+    <message>
+        <source>The file could not be opened.</source>
+        <translation>فایل باز نشد.</translation>
+    </message>
+</context>
+<context>
+    <name>DrivesPage</name>
+    <message>
+        <source>Back</source>
+        <translation>بازگشت</translation>
+    </message>
+    <message>
+        <source>Drives and folders</source>
+        <translation>درایوها و پوشه‌ها</translation>
+    </message>
+    <message>
+        <source>Not connected</source>
+        <translation>متصل نیست</translation>
+    </message>
+    <message>
+        <source>Not in the library</source>
+        <translation>در کتابخانه نیست</translation>
+    </message>
+    <message>
+        <source>%1 files</source>
+        <translation>%1 فایل</translation>
+    </message>
+    <message>
+        <source>Not scanned yet</source>
+        <translation>هنوز پویش نشده</translation>
+    </message>
+    <message>
+        <source>Remove from library</source>
+        <translation>حذف از کتابخانه</translation>
+    </message>
+    <message>
+        <source>Wait for the scan to finish before removing a drive.</source>
+        <translation>پیش از حذف درایو، صبر کنید تا پویش تمام شود.</translation>
+    </message>
+    <message>
+        <source>In the library</source>
+        <translation>در کتابخانه</translation>
+    </message>
+    <message>
+        <source>Changes take effect at the next scan.</source>
+        <translation>تغییرات در پویش بعدی اعمال می‌شوند.</translation>
+    </message>
+    <message>
+        <source>Scan again</source>
+        <translation>پویش دوباره</translation>
+    </message>
+    <message>
+        <source>A scan is already running.</source>
+        <translation>یک پویش هم‌اکنون در حال اجراست.</translation>
+    </message>
+</context>
+<context>
+    <name>SpacePage</name>
+    <message>
+        <source>Back</source>
+        <translation>بازگشت</translation>
+    </message>
+    <message>
+        <source>Space</source>
+        <translation>فضا</translation>
+    </message>
+    <message>
+        <source>%1 in %2 files</source>
+        <translation>%1 در %2 فایل</translation>
+    </message>
+    <message>
+        <source>Scan your drives from the Home page to see how space is used.</source>
+        <translation>برای دیدن مصرف فضا، از صفحه خانه درایوهایتان را اسکن کنید.</translation>
+    </message>
+    <message>
+        <source>%1 files</source>
+        <translation>%1 فایل</translation>
+    </message>
+    <message>
+        <source>Drives</source>
+        <translation>درایوها</translation>
+    </message>
+    <message>
+        <source>Connected</source>
+        <translation>متصل</translation>
+    </message>
+    <message>
+        <source>Not connected (cached in library)</source>
+        <translation>متصل نیست (ذخیره‌شده در کتابخانه)</translation>
+    </message>
+    <message>
+        <source>%1 free of %2</source>
+        <translation>%1 آزاد از %2</translation>
+    </message>
+    <message>
+        <source>Not connected</source>
+        <translation>متصل نیست</translation>
+    </message>
+    <message>
+        <source>%1 in the library</source>
+        <translation>%1 در کتابخانه</translation>
+    </message>
+</context>
+<context>
+    <name>FileBrowserPane</name>
+    <message>
+        <source>Files</source>
+        <translation>فایل‌ها</translation>
+    </message>
+    <message>
+        <source>No files here yet.</source>
+        <translation>هنوز فایلی اینجا نیست.</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>نام</translation>
+    </message>
+    <message>
+        <source>Newest</source>
+        <translation>جدیدترین</translation>
+    </message>
+    <message>
+        <source>Largest</source>
+        <translation>بزرگ‌ترین</translation>
+    </message>
+    <message>
+        <source>Oldest</source>
+        <translation>قدیمی‌ترین</translation>
+    </message>
+    <message>
+        <source>List view</source>
+        <translation>نمای فهرستی</translation>
+    </message>
+    <message>
+        <source>Grid view</source>
+        <translation>نمای شبکه‌ای</translation>
+    </message>
+    <message>
+        <source>Today</source>
+        <translation>امروز</translation>
+    </message>
+    <message>
+        <source>Yesterday</source>
+        <translation>دیروز</translation>
+    </message>
+    <message>
+        <source>Earlier this week</source>
+        <translation>اوایل این هفته</translation>
+    </message>
+    <message>
+        <source>Earlier this month</source>
+        <translation>اوایل این ماه</translation>
+    </message>
+    <message>
+        <source>Older</source>
+        <translation>قدیمی‌تر</translation>
+    </message>
+</context>
+<context>
+    <name>FileGridCell</name>
+    <message>
+        <source>not connected</source>
+        <translation>وصل نیست</translation>
+    </message>
+</context>
+<context>
+    <name>FileRow</name>
+    <message>
+        <source>not connected</source>
+        <translation>وصل نیست</translation>
+    </message>
+</context>
+<context>
+    <name>PeekInspector</name>
+    <message>
+        <source>Connect the drive to open this file.</source>
+        <translation>برای باز کردن این فایل، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>Preview</source>
+        <translation>پیش‌نمایش</translation>
+    </message>
+    <message>
+        <source>Close preview</source>
+        <translation>بستن پیش‌نمایش</translation>
+    </message>
+    <message>
+        <source>Program</source>
+        <translation>برنامه</translation>
+    </message>
+    <message>
+        <source>This file is on %1, which is not connected. Connect the drive to open it.</source>
+        <translation>این فایل روی %1 است که الان وصل نیست. برای باز کردن آن، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>This drive is not connected. Connect the drive to open the file.</source>
+        <translation>این درایو وصل نیست. برای باز کردن فایل، درایو را وصل کنید.</translation>
+    </message>
+    <message>
+        <source>Size</source>
+        <translation>حجم</translation>
+    </message>
+    <message>
+        <source>Modified</source>
+        <translation>تاریخ تغییر</translation>
+    </message>
+    <message>
+        <source>Folder</source>
+        <translation>پوشه</translation>
+    </message>
+    <message>
+        <source>Drive</source>
+        <translation>درایو</translation>
+    </message>
+    <message>
+        <source>not connected</source>
+        <translation>وصل نیست</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>باز کردن</translation>
+    </message>
+    <message>
+        <source>Show in folder</source>
+        <translation>نمایش در پوشه</translation>
+    </message>
+    <message>
+        <source>Space toggles preview. Arrow keys move between files.</source>
+        <translation>کلید Space پیش‌نمایش را باز و بسته می‌کند. کلیدهای جهت بین فایل‌ها حرکت می‌کنند.</translation>
+    </message>
+</context>
+<context>
+    <name>RecentCard</name>
+    <message>
+        <source>not connected</source>
+        <translation>وصل نیست</translation>
+    </message>
+</context>
+<context>
+    <name>SearchPill</name>
+    <message>
+        <source>Search files</source>
+        <translation>جستجوی فایل‌ها</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <translation>پاک کردن</translation>
+    </message>
+</context>
+</TS>

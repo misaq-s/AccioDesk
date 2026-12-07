@@ -1,0 +1,75 @@
+# Module boundary check.
+# Usage: cmake -DMODULE_TABLE=<build>/accio-modules.txt -P tools/check-module-boundaries.cmake
+#
+# Rules, for every .h/.hpp/.cpp file under a module folder:
+#   1. An include of "accio/<ns>/..." is allowed only if <ns> is the module's own namespace or the
+#      namespace of a module listed in its DEPENDS (cmake/AccioModules.cmake).
+#   2. No Qt network header may be included (no network in any module).
+
+cmake_minimum_required(VERSION 3.25)
+
+if(NOT DEFINED MODULE_TABLE OR NOT EXISTS "${MODULE_TABLE}")
+    message(FATAL_ERROR "MODULE_TABLE not given or missing: '${MODULE_TABLE}'. Configure the project first.")
+endif()
+
+file(STRINGS "${MODULE_TABLE}" rows)
+set(names "")
+foreach(row IN LISTS rows)
+    if(row STREQUAL "")
+        continue()
+    endif()
+    string(REPLACE "|" ";" fields "${row}")
+    list(LENGTH fields field_count)
+    list(GET fields 0 name)
+    list(GET fields 1 ns)
+    list(GET fields 2 dir)
+    set(deps "")
+    if(field_count GREATER 3)
+        list(GET fields 3 deps)
+    endif()
+    set(NS_${name} "${ns}")
+    set(DIR_${name} "${dir}")
+    string(REPLACE "," ";" DEPS_${name} "${deps}")
+    list(APPEND names "${name}")
+endforeach()
+
+set(violations 0)
+set(file_count 0)
+set(network_pattern "[<\"](QtNetwork|QNetwork|QTcp|QUdp|QSsl|QLocalSocket|QLocalServer|QHostAddress|QHostInfo|QDnsLookup|QHttp|QAbstractSocket|QRestAccessManager)")
+
+foreach(name IN LISTS names)
+    set(allowed "${NS_${name}}")
+    foreach(dep IN LISTS DEPS_${name})
+        if(NOT DEFINED NS_${dep})
+            message(SEND_ERROR "Module '${name}' declares unknown dependency '${dep}'")
+            math(EXPR violations "${violations} + 1")
+        else()
+            list(APPEND allowed "${NS_${dep}}")
+        endif()
+    endforeach()
+
+    file(GLOB_RECURSE files "${DIR_${name}}/*.h" "${DIR_${name}}/*.hpp" "${DIR_${name}}/*.cpp")
+    foreach(source IN LISTS files)
+        math(EXPR file_count "${file_count} + 1")
+        file(STRINGS "${source}" includes REGEX "^[ \t]*#[ \t]*include")
+        foreach(line IN LISTS includes)
+            if(line MATCHES "[<\"]accio/([A-Za-z0-9_]+)/")
+                set(included_ns "${CMAKE_MATCH_1}")
+                if(NOT included_ns IN_LIST allowed)
+                    message(SEND_ERROR "${source}: module '${name}' includes accio/${included_ns}/ but does not list that module in DEPENDS (allowed: ${allowed})")
+                    math(EXPR violations "${violations} + 1")
+                endif()
+            endif()
+            if(line MATCHES "${network_pattern}")
+                message(SEND_ERROR "${source}: module '${name}' includes a network header (${CMAKE_MATCH_1}); modules must not use the network")
+                math(EXPR violations "${violations} + 1")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+
+list(LENGTH names module_count)
+if(violations GREATER 0)
+    message(FATAL_ERROR "Module boundary check FAILED: ${violations} violation(s)")
+endif()
+message(STATUS "Module boundary check passed: ${module_count} modules, ${file_count} files")

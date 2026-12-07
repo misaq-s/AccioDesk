@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows-msvc:
+    name: Windows MSVC (Release)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CMake and Ninja
+        uses: lukka/get-cmake@latest
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qttools qttranslations'
+          cache: true
+
+      - name: Configure
+        shell: cmd
+        run: set "ACCIO_QT_DIR=%Qt6_DIR%" && cmake --preset msvc-release
+
+      - name: Build
+        shell: cmd
+        run: cmake --build --preset msvc-release
+
+      - name: Test
+        shell: cmd
+        run: ctest --preset msvc-release --output-on-failure
