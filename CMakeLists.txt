@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.25)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(AccioDesk
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Lightweight offline file manager with a by-type library"
     LANGUAGES CXX)
 

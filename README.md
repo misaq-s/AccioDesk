@@ -1,9 +1,15 @@
-# AccioDesk
+<p align="center">
+  <img src="app/icons/acciodesk.svg" width="96" height="96" alt="AccioDesk logo" />
+</p>
 
-[![Release](https://img.shields.io/github/v/release/misaq-s/AccioDesk?include_prereleases&label=Release)](https://github.com/misaq-s/AccioDesk/releases)
-[![CI](https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg)](https://github.com/misaq-s/AccioDesk/releases)
+<h1 align="center">AccioDesk</h1>
+
+<p align="center">
+  <a href="https://github.com/misaq-s/AccioDesk/releases"><img src="https://img.shields.io/github/v/release/misaq-s/AccioDesk?include_prereleases&label=Release" alt="Release" /></a>
+  <a href="https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml"><img src="https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License" /></a>
+  <a href="https://github.com/misaq-s/AccioDesk/releases"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform" /></a>
+</p>
 
 AccioDesk is a lightweight, offline desktop file manager built with Qt 6, C++20, and QML (Windows first, Linux planned). Instead of forcing you to dig through nested drive letters and folders, it gives you a phone-style virtual library that groups your files by type across all local and removable drives, backed by fast search and instant previews.
 
@@ -94,7 +100,7 @@ cmake/AccioModules.cmake   accio_add_module(), accio_add_module_tests(), warning
 modules/<module>/          one static/interface library per module
   include/accio/<ns>/      public headers (module contract)
   src/                     implementation (*.cpp and private *.h picked up automatically)
-app/                       application composition root (main.cpp), QML pages (qml/), i18n/, fonts/
+app/                       application composition root (main.cpp), QML pages (qml/), i18n/, fonts/, icons/
   theme/                   QML module AccioDesk.Theme (Theme singleton and design tokens)
   controls/                QML module AccioDesk.Controls (navigation panel, chips, text, icons)
 tests/<module>/tst_*.cpp   one Qt Test executable per file; tests/support/ holds shared fakes
