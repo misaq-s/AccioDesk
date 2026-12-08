@@ -33,7 +33,7 @@ Item {
     activeFocusOnTab: true
 
     Accessible.role: Accessible.Button
-    Accessible.name: text !== "" ? text : accessibleName
+    Accessible.name: accessibleName !== "" ? accessibleName : text
     Accessible.description: disabledReason
     Accessible.onPressAction: if (!softDisabled) clicked()
 

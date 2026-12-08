@@ -27,6 +27,7 @@ qt_add_qml_module(accio
         qml/SpacePage.qml
         qml/PlaceholderPage.qml
         qml/SettingsPage.qml
+        qml/LicenseDialog.qml
     DEPENDENCIES AccioDesk.Models AccioDesk.Theme AccioDesk.Controls
     OUTPUT_DIRECTORY "${ACCIO_QML_OUTPUT_DIR}/AccioDesk"
     IMPORT_PATH "${ACCIO_QML_OUTPUT_DIR}")
@@ -70,10 +71,12 @@ accio_set_warnings(accio QML_GENERATED)
 set(test_data "${CMAKE_BINARY_DIR}/test-data")
 add_test(NAME app_smoke COMMAND accio --smoke --data-dir "${test_data}/smoke-en" --lang en --theme dark)
 add_test(NAME app_smoke_fa COMMAND accio --smoke --data-dir "${test_data}/smoke-fa" --lang fa --theme light)
+add_test(NAME app_smoke_settings COMMAND accio --smoke --page settings --data-dir "${test_data}/smoke-settings-en" --lang en --theme dark)
+add_test(NAME app_smoke_settings_fa COMMAND accio --smoke --page settings --data-dir "${test_data}/smoke-settings-fa" --lang fa --theme light)
 # A real scan of this source folder into a fresh index, then quit (scanner, index and view models together).
 add_test(NAME app_scan COMMAND accio --smoke --scan-now --scan-root "${CMAKE_CURRENT_SOURCE_DIR}"
     --data-dir "${test_data}/scan" --lang en --theme dark)
-accio_set_test_environment(app_smoke app_smoke_fa app_scan)
+accio_set_test_environment(app_smoke app_smoke_fa app_smoke_settings app_smoke_settings_fa app_scan)
 
 # qmllint of every QML module; any warning fails the test.
 add_test(NAME qml_lint COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
