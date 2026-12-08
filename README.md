@@ -1,10 +1,29 @@
 # AccioDesk
 
-**Status:** `v0.1.0-alpha` (Early Preview) · **License:** [Apache License 2.0](LICENSE)
+[![Release](https://img.shields.io/github/v/release/misaq-s/AccioDesk?include_prereleases&label=Release)](https://github.com/misaq-s/AccioDesk/releases)
+[![CI](https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/misaq-s/AccioDesk/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg)](https://github.com/misaq-s/AccioDesk/releases)
 
 AccioDesk is a lightweight, offline desktop file manager built with Qt 6, C++20, and QML (Windows first, Linux planned). Instead of forcing you to dig through nested drive letters and folders, it gives you a phone-style virtual library that groups your files by type across all local and removable drives, backed by fast search and instant previews.
 
-Repository: <https://github.com/misaq-s/AccioDesk>
+---
+
+## Download & Install (Windows)
+
+**[Download the latest release from GitHub Releases](https://github.com/misaq-s/AccioDesk/releases)**
+
+1. Open the **[Releases](https://github.com/misaq-s/AccioDesk/releases)** page and download **`AccioDesk-<version>-win64-portable.zip`** under **Assets**.
+2. Extract the ZIP archive into any folder (for example `D:\Apps\AccioDesk`).
+3. Double-click **`AccioDesk.exe`** to launch.
+
+- **Portable & non-admin:** No installer or administrator privileges are required. Settings and index data are stored locally in `%LOCALAPPDATA%\AccioDesk`.
+- **SmartScreen note:** Early preview builds (`alpha`) are not code-signed yet. If Windows SmartScreen warns you on first launch, click **More info** -> **Run anyway** (or build from source below).
+- **Verify download integrity:** Each release includes `SHA256SUMS.txt`. In **Command Prompt (`cmd`)**:
+  ```bat
+  certutil -hashfile AccioDesk-<version>-win64-portable.zip SHA256
+  ```
+  Compare the printed hash with the value inside `SHA256SUMS.txt`.
 
 ---
 
@@ -20,15 +39,15 @@ Repository: <https://github.com/misaq-s/AccioDesk>
 
 ---
 
-## Requirements (Windows)
+## Building from Source (Windows)
+
+### Requirements
 
 - **Compiler:** Visual Studio 2022 or newer with the **Desktop development with C++** workload (MSVC is the reference compiler).
 - **Qt:** Qt 6.8 or newer, MSVC 64-bit kit (the reference kit uses Qt 6.12 at `C:\Qt\6.12.0\msvc2022_64`). Set the `ACCIO_QT_DIR` environment variable if your Qt kit is installed elsewhere.
 - **Build tools:** CMake 3.25+ and Ninja. `tools\env.bat` automatically locates the CMake and Ninja shipped with Qt (`C:\Qt\Tools\CMake_64`) or Visual Studio, so nothing extra has to be on `PATH`.
 
----
-
-## Build and Test
+### Build and Test
 
 Open **Command Prompt (`cmd`)** (not Administrator) in the repository root:
 

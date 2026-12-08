@@ -81,3 +81,13 @@ Allowed types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`.
 2. Keep changes focused and include unit tests (`tests/<module>/tst_*.cpp`) for new behavior or bug fixes.
 3. Run both `tools\build.bat msvc-release` and `tools\test.bat msvc-release` locally and verify all tests pass.
 4. Open a pull request against `main` using the PR template and ensure GitHub Actions CI passes.
+
+---
+
+## Releasing a New Version
+
+AccioDesk uses tag-triggered GitHub Releases via `.github/workflows/release.yml`:
+
+1. Bump `VERSION` in `CMakeLists.txt` and update `CHANGELOG.md` on `main`.
+2. Create and push a semantic version tag starting with `v` (for example `v0.1.0-alpha`, `v0.2.0`, or `v1.0.0`).
+3. GitHub Actions automatically builds `msvc-release`, runs all CTest checks, packages `AccioDesk-<version>-win64-portable.zip` + `SHA256SUMS.txt` using `tools/package-win.ps1`, and publishes the GitHub Release. Tags containing `-` (such as `-alpha`, `-beta`, or `-rc`) are marked automatically as **Pre-release**.
