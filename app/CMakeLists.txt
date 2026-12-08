@@ -2,7 +2,16 @@
 add_subdirectory(theme)
 add_subdirectory(controls)
 
-qt_add_executable(accio WIN32 main.cpp AppScanPlan.cpp AppScanPlan.h ThumbnailProvider.cpp ThumbnailProvider.h)
+set(ACCIO_APP_SOURCES
+    main.cpp
+    AppScanPlan.cpp
+    AppScanPlan.h
+    ThumbnailProvider.cpp
+    ThumbnailProvider.h)
+if(WIN32)
+    list(APPEND ACCIO_APP_SOURCES acciodesk.rc)
+endif()
+qt_add_executable(accio WIN32 ${ACCIO_APP_SOURCES})
 
 qt_add_qml_module(accio
     URI AccioDesk
@@ -39,6 +48,15 @@ qt_add_resources(accio "fonts"
         fonts/Vazirmatn-SemiBold.ttf
         fonts/Phosphor.ttf
         fonts/Phosphor-Fill.ttf)
+
+qt_add_resources(accio "icons"
+    PREFIX "/icons"
+    BASE icons
+    FILES
+        icons/acciodesk-16.png
+        icons/acciodesk-32.png
+        icons/acciodesk-64.png
+        icons/acciodesk-256.png)
 
 target_compile_definitions(accio PRIVATE ACCIO_VERSION="${PROJECT_VERSION}")
 target_link_libraries(accio PRIVATE

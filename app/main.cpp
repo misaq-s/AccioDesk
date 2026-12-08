@@ -26,6 +26,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QImage>
 #include <QLocale>
 #include <QQmlApplicationEngine>
@@ -33,6 +34,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
+#include <QSize>
 #include <QStandardPaths>
 #include <QStringLiteral>
 #include <QStyleHints>
@@ -64,6 +66,14 @@ bool systemReducedMotion()
         return animations == FALSE;
 #endif
     return false;
+}
+
+QIcon loadApplicationIcon()
+{
+    QIcon icon;
+    for (const int size : {16, 32, 64, 256})
+        icon.addFile(QStringLiteral(":/icons/acciodesk-%1.png").arg(size), QSize(size, size));
+    return icon;
 }
 
 /// Registers the bundled fonts. Returns false if one could not be loaded (the UI still works with
@@ -143,6 +153,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(QStringLiteral("AccioDesk"));
     QCoreApplication::setApplicationVersion(QStringLiteral(ACCIO_VERSION));
     registerBundledFonts();
+    QGuiApplication::setWindowIcon(loadApplicationIcon());
 
     QCommandLineParser parser;
     parser.addHelpOption();
