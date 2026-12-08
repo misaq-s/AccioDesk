@@ -97,6 +97,161 @@
         <source>Language</source>
         <translation>زبان</translation>
     </message>
+    <message>
+        <source>About</source>
+        <translation>درباره</translation>
+    </message>
+    <message>
+        <source>Version %1</source>
+        <translation>نسخه %1</translation>
+    </message>
+    <message>
+        <source>Lightweight offline file manager. Runs 100% locally with no network access.</source>
+        <translation>مدیریت فایل سبک و آفلاین. صددرصد محلی و بدون دسترسی به شبکه اجرا می‌شود.</translation>
+    </message>
+    <message>
+        <source>Copyright 2026 AccioDesk Contributors · Licensed under Apache License 2.0</source>
+        <translation>حق نشر ۲۰۲۶ مشارکت‌کنندگان AccioDesk · تحت مجوز Apache 2.0</translation>
+    </message>
+    <message>
+        <source>Apache-2.0 License</source>
+        <translation>مجوز Apache-2.0</translation>
+    </message>
+    <message>
+        <source>View Apache-2.0 License</source>
+        <translation>مشاهده مجوز Apache-2.0</translation>
+    </message>
+    <message>
+        <source>Apache License 2.0</source>
+        <translation>مجوز Apache 2.0</translation>
+    </message>
+    <message>
+        <source>Third-Party Notices</source>
+        <translation>اطلاعیه‌های شخص ثالث</translation>
+    </message>
+    <message>
+        <source>View Third-Party Notices</source>
+        <translation>مشاهده اطلاعیه‌های شخص ثالث</translation>
+    </message>
+    <message>
+        <source>Open-source licenses</source>
+        <translation>مجوزهای متن‌باز</translation>
+    </message>
+    <message>
+        <source>AccioDesk is built with open-source components. Full license texts are bundled offline.</source>
+        <translation>AccioDesk با اجزای متن‌باز ساخته شده است. متن کامل مجوزها به‌صورت آفلاین همراه برنامه قرار دارد.</translation>
+    </message>
+    <message>
+        <source>Qt %1</source>
+        <translation>Qt %1</translation>
+    </message>
+    <message>
+        <source>GNU LGPL v3 (dynamically linked)</source>
+        <translation>GNU LGPL v3 (پیوند پویا)</translation>
+    </message>
+    <message>
+        <source>Application framework and Qt Quick UI libraries.</source>
+        <translation>چارچوب برنامه و کتابخانه‌های رابط کاربری Qt Quick.</translation>
+    </message>
+    <message>
+        <source>View notice</source>
+        <translation>مشاهده اطلاعیه</translation>
+    </message>
+    <message>
+        <source>View Third-Party Notices for Qt</source>
+        <translation>مشاهده اطلاعیه‌های شخص ثالث برای Qt</translation>
+    </message>
+    <message>
+        <source>Inter (bundled as Accio Inter)</source>
+        <translation>Inter (به‌عنوان Accio Inter)</translation>
+    </message>
+    <message>
+        <source>SIL Open Font License 1.1</source>
+        <translation>مجوز فونت باز SIL 1.1</translation>
+    </message>
+    <message>
+        <source>Latin interface typography by The Inter Project Authors.</source>
+        <translation>تایپوگرافی رابط کاربری لاتین از نویسندگان پروژه Inter.</translation>
+    </message>
+    <message>
+        <source>View license</source>
+        <translation>مشاهده مجوز</translation>
+    </message>
+    <message>
+        <source>View Inter font license</source>
+        <translation>مشاهده مجوز فونت Inter</translation>
+    </message>
+    <message>
+        <source>Inter Font License (SIL OFL 1.1)</source>
+        <translation>مجوز فونت Inter (SIL OFL 1.1)</translation>
+    </message>
+    <message>
+        <source>Vazirmatn</source>
+        <translation>وزیرمتن (Vazirmatn)</translation>
+    </message>
+    <message>
+        <source>Persian interface typography by The Vazirmatn Project Authors.</source>
+        <translation>تایپوگرافی رابط کاربری فارسی از نویسندگان پروژه وزیرمتن.</translation>
+    </message>
+    <message>
+        <source>View Vazirmatn font license</source>
+        <translation>مشاهده مجوز فونت وزیرمتن</translation>
+    </message>
+    <message>
+        <source>Vazirmatn Font License (SIL OFL 1.1)</source>
+        <translation>مجوز فونت وزیرمتن (SIL OFL 1.1)</translation>
+    </message>
+    <message>
+        <source>Phosphor Icons</source>
+        <translation>آیکون‌های Phosphor</translation>
+    </message>
+    <message>
+        <source>MIT License</source>
+        <translation>مجوز MIT</translation>
+    </message>
+    <message>
+        <source>Interface icon font by Phosphor Icons.</source>
+        <translation>فونت آیکون رابط کاربری از Phosphor Icons.</translation>
+    </message>
+    <message>
+        <source>View Phosphor Icons license</source>
+        <translation>مشاهده مجوز آیکون‌های Phosphor</translation>
+    </message>
+    <message>
+        <source>Phosphor Icons License (MIT)</source>
+        <translation>مجوز آیکون‌های Phosphor (MIT)</translation>
+    </message>
+    <message>
+        <source>SQLite</source>
+        <translation>SQLite</translation>
+    </message>
+    <message>
+        <source>Public Domain</source>
+        <translation>مالکیت عمومی (Public Domain)</translation>
+    </message>
+    <message>
+        <source>Local library index and full-text search (FTS5) via Qt SQLite driver.</source>
+        <translation>فهرست محلی کتابخانه و جستجوی تمام‌متن (FTS5) از طریق درایور SQLite کیوت.</translation>
+    </message>
+    <message>
+        <source>View Third-Party Notices for SQLite</source>
+        <translation>مشاهده اطلاعیه‌های شخص ثالث برای SQLite</translation>
+    </message>
+</context>
+<context>
+    <name>LicenseDialog</name>
+    <message>
+        <source>Close</source>
+        <translation>بستن</translation>
+    </message>
+    <message>
+        <source>License text is unavailable.</source>
+        <translation>متن مجوز در دسترس نیست.</translation>
+    </message>
+    <message>
+        <source>Bundled offline license text</source>
+        <translation>متن مجوز آفلاین همراه برنامه</translation>
+    </message>
 </context>
 <context>
     <name>CategoryInfo</name>
