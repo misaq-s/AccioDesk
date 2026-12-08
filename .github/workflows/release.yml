@@ -63,7 +63,7 @@ jobs:
 
       - name: Configure
         shell: cmd
-        run: set "ACCIO_QT_DIR=%Qt6_DIR%" && cmake --preset msvc-release
+        run: set "ACCIO_QT_DIR=%QT_ROOT_DIR%" && cmake --preset msvc-release
 
       - name: Build
         shell: cmd
@@ -78,7 +78,7 @@ jobs:
         run: |
           .\tools\package-win.ps1 `
             -BuildDir build-agent\msvc-release `
-            -QtDir "$env:Qt6_DIR" `
+            -QtDir "$env:QT_ROOT_DIR" `
             -Version "${{ steps.meta.outputs.version }}" `
             -OutDir build-agent\release-out
 

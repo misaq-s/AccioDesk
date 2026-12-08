@@ -35,7 +35,7 @@ jobs:
 
       - name: Configure
         shell: cmd
-        run: set "ACCIO_QT_DIR=%Qt6_DIR%" && cmake --preset msvc-release
+        run: set "ACCIO_QT_DIR=%QT_ROOT_DIR%" && cmake --preset msvc-release
 
       - name: Build
         shell: cmd

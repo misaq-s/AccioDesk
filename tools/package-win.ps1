@@ -23,10 +23,17 @@ $ResolvedOutDir = Resolve-RepoRelativePath $OutDir
 if ([string]::IsNullOrWhiteSpace($QtDir)) {
     if (-not [string]::IsNullOrWhiteSpace($env:ACCIO_QT_DIR)) {
         $QtDir = $env:ACCIO_QT_DIR
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:QT_ROOT_DIR)) {
+        $QtDir = $env:QT_ROOT_DIR
     } elseif (-not [string]::IsNullOrWhiteSpace($env:Qt6_DIR)) {
         $QtDir = $env:Qt6_DIR
     } else {
-        $QtDir = "C:\Qt\6.12.0\msvc2022_64"
+        $cmdWindeploy = Get-Command windeployqt.exe -ErrorAction SilentlyContinue
+        if ($cmdWindeploy) {
+            $QtDir = Split-Path (Split-Path $cmdWindeploy.Source -Parent) -Parent
+        } else {
+            $QtDir = "C:\Qt\6.12.0\msvc2022_64"
+        }
     }
 }
 
