@@ -54,16 +54,26 @@ struct SearchModel::Private {
     struct RowItem {
         core::EntryRow entry;
         std::size_t nameRank = 0;
+        int relevanceScore = 0;
+    };
+
+    struct WorkerOutcome {
+        core::SearchResult result;
+        QString effectiveQuery;
+        bool partialMatch = false;
     };
 
     // GUI thread only.
     std::vector<RowItem> rows;
     std::unordered_map<core::VolumeId, LibraryController::VolumePresentation> volumes;
     FileListModel::SortOrder sortOrder = FileListModel::SortOrder::NameAscending;
+    bool sortByRelevance = false;
     std::array<std::int64_t, core::kCategoryCount> matches{};
     bool truncated = false;
     bool empty = false;
     bool busy = false;
+    QString effectiveQuery;
+    bool partialMatch = false;
     quint64 latest = 0;                              ///< number of the newest request
     QTimer *timer = nullptr;                         ///< exists only while the user types
     std::shared_ptr<std::atomic<bool>> currentCancel; ///< flag of the last started search
@@ -139,11 +149,13 @@ struct SearchModel::Private {
             m.endResetModel();
         }
         volumes.clear();
-        const bool changed = hadRows || truncated || empty
+        const bool changed = hadRows || truncated || empty || !effectiveQuery.isEmpty() || partialMatch
             || std::any_of(matches.begin(), matches.end(), [](std::int64_t n) { return n != 0; });
         matches.fill(0);
         truncated = false;
         empty = false;
+        effectiveQuery.clear();
+        partialMatch = false;
         words.clear();
         if (changed)
             emit m.resultChanged();
@@ -205,6 +217,133 @@ struct SearchModel::Private {
         wake.notify_one();
     }
 
+    static bool matchesCategoryFilter(const core::SearchSpec &spec, core::Category cat)
+    {
+        if (cat == core::Category::Folder)
+            return false;
+        if (spec.categoryMask != 0)
+            return (spec.categoryMask & (std::uint32_t{1} << int(cat))) != 0;
+        if (spec.category)
+            return *spec.category == cat;
+        return true;
+    }
+
+    static WorkerOutcome runWithFallbacks(core::ILibraryReader &reader, const core::SearchSpec &spec,
+                                          const std::atomic<bool> &cancel)
+    {
+        WorkerOutcome out;
+        out.result = reader.search(spec, cancel);
+        if (cancel.load() || out.result.cancelled || !out.result.rows.empty())
+            return out;
+
+        const QString rawQuery = toQString(spec.text);
+        const std::u16string rawKey = text::matchKey(rawQuery);
+
+        // Fallback 1: split common filename separators (_, -, ., /, \, ,) into space-separated keywords.
+        const std::u16string sepText = text::splitKeywordSeparators(rawQuery);
+        if (!sepText.empty() && text::matchKey(QStringView(sepText)) != rawKey) {
+            core::SearchSpec sepSpec = spec;
+            sepSpec.text = sepText;
+            core::SearchResult sepRes = reader.search(sepSpec, cancel);
+            if (cancel.load() || sepRes.cancelled) {
+                out.result.cancelled = true;
+                return out;
+            }
+            if (!sepRes.rows.empty()) {
+                out.result = std::move(sepRes);
+                out.effectiveQuery = toQString(sepText);
+                return out;
+            }
+        }
+
+        // Fallback 2: swap Persian <-> English keyboard layout (e.g. "sghl" -> "سلام").
+        const std::u16string swappedText = text::swapKeyboardLayout(rawQuery);
+        if (!swappedText.empty() && text::matchKey(QStringView(swappedText)) != rawKey) {
+            core::SearchSpec swapSpec = spec;
+            swapSpec.text = swappedText;
+            core::SearchResult swapRes = reader.search(swapSpec, cancel);
+            if (cancel.load() || swapRes.cancelled) {
+                out.result.cancelled = true;
+                return out;
+            }
+            if (!swapRes.rows.empty()) {
+                out.result = std::move(swapRes);
+                out.effectiveQuery = toQString(swappedText);
+                return out;
+            }
+        }
+
+        // Fallback 3: relaxed multi-word keyword match (any subset of keywords, ranked by match count & relevance).
+        const QString tokenSource = !sepText.empty() ? toQString(sepText) : rawQuery;
+        std::vector<std::u16string> queryWords = wordsOf(tokenSource);
+        std::vector<std::u16string> uniqueWords;
+        for (const std::u16string &w : queryWords) {
+            if (std::find(uniqueWords.begin(), uniqueWords.end(), w) == uniqueWords.end())
+                uniqueWords.push_back(w);
+        }
+        if (uniqueWords.size() >= 2) {
+            constexpr std::size_t kMaxRelaxedWords = 8;
+            constexpr int kPerWordLimit = 500;
+            const std::size_t wordCount = std::min(uniqueWords.size(), kMaxRelaxedWords);
+
+            std::unordered_map<core::EntryId, core::EntryRow> mergedById;
+            for (std::size_t i = 0; i < wordCount; ++i) {
+                if (cancel.load()) {
+                    out.result.cancelled = true;
+                    return out;
+                }
+                core::SearchSpec wordSpec;
+                wordSpec.text = uniqueWords[i];
+                wordSpec.limit = std::min(spec.limit, kPerWordLimit);
+                core::SearchResult wordRes = reader.search(wordSpec, cancel);
+                if (cancel.load() || wordRes.cancelled) {
+                    out.result.cancelled = true;
+                    return out;
+                }
+                for (core::EntryRow &row : wordRes.rows)
+                    mergedById.try_emplace(row.id, std::move(row));
+            }
+
+            if (!mergedById.empty()) {
+                struct ScoredRow {
+                    core::EntryRow row;
+                    int score = 0;
+                };
+                std::vector<ScoredRow> filtered;
+                core::SearchResult relaxed;
+                for (auto &kv : mergedById) {
+                    const core::Category cat = kv.second.category;
+                    const auto catIdx = static_cast<std::size_t>(cat);
+                    if (catIdx > 0 && catIdx < relaxed.matches.size())
+                        ++relaxed.matches[catIdx];
+                    if (matchesCategoryFilter(spec, cat)) {
+                        const std::u16string mk = text::matchKey(QStringView(kv.second.name));
+                        const int sc = text::scoreSearchMatch(mk, uniqueWords);
+                        filtered.push_back({std::move(kv.second), sc});
+                    }
+                }
+                std::sort(filtered.begin(), filtered.end(), [](const ScoredRow &a, const ScoredRow &b) {
+                    if (a.score != b.score)
+                        return a.score > b.score;
+                    return a.row.id < b.row.id;
+                });
+                const std::size_t limit = static_cast<std::size_t>(std::max(1, spec.limit));
+                relaxed.truncated = filtered.size() > limit;
+                if (filtered.size() > limit)
+                    filtered.resize(limit);
+                relaxed.rows.reserve(filtered.size());
+                for (ScoredRow &sr : filtered)
+                    relaxed.rows.push_back(std::move(sr.row));
+
+                out.result = std::move(relaxed);
+                out.partialMatch = true;
+                if (tokenSource != rawQuery)
+                    out.effectiveQuery = tokenSource;
+            }
+        }
+        return out;
+    }
+
     /// The worker thread: creates its own reader, answers one request at a time.
     void work(SearchModel &m)
     {
@@ -219,14 +358,14 @@ struct SearchModel::Private {
                 request = std::move(*pending);
                 pending.reset();
             }
-            auto result = std::make_shared<core::SearchResult>();
+            auto outcome = std::make_shared<WorkerOutcome>();
             if (reader && !request.cancel->load())
-                *result = reader->search(request.spec, *request.cancel);
+                *outcome = runWithFallbacks(*reader, request.spec, *request.cancel);
             if (request.cancel->load())
-                result->cancelled = true;
+                outcome->result.cancelled = true;
             const quint64 number = request.number;
             QMetaObject::invokeMethod(
-                &m, [&m, number, result] { m.d->applyResult(m, number, std::move(*result)); },
+                &m, [&m, number, outcome] { m.d->applyResult(m, number, std::move(*outcome)); },
                 Qt::QueuedConnection);
         }
         reader.reset(); // destroyed on the thread that made it
@@ -234,6 +373,14 @@ struct SearchModel::Private {
 
     void sortRows()
     {
+        if (sortByRelevance) {
+            std::sort(rows.begin(), rows.end(), [](const RowItem &a, const RowItem &b) {
+                if (a.relevanceScore != b.relevanceScore)
+                    return a.relevanceScore > b.relevanceScore;
+                return a.nameRank < b.nameRank;
+            });
+            return;
+        }
         using Order = FileListModel::SortOrder;
         std::sort(rows.begin(), rows.end(), [order = sortOrder](const RowItem &a, const RowItem &b) {
             switch (order) {
@@ -262,22 +409,30 @@ struct SearchModel::Private {
         });
     }
 
-    void applyResult(SearchModel &m, quint64 number, core::SearchResult result)
+    void applyResult(SearchModel &m, quint64 number, WorkerOutcome outcome)
     {
-        if (number != latest || result.cancelled)
+        if (number != latest || outcome.result.cancelled)
             return;
+        const QString activeQuery = outcome.effectiveQuery.isEmpty() ? m.m_query : outcome.effectiveQuery;
+        const std::vector<std::u16string> activeWords = wordsOf(activeQuery);
+
         m.beginResetModel();
+        words = activeWords;
         rows.clear();
-        rows.reserve(result.rows.size());
-        for (std::size_t i = 0; i < result.rows.size(); ++i)
-            rows.push_back({std::move(result.rows[i]), i});
+        rows.reserve(outcome.result.rows.size());
+        for (std::size_t i = 0; i < outcome.result.rows.size(); ++i) {
+            const std::u16string mk = text::matchKey(QStringView(outcome.result.rows[i].name));
+            const int score = text::scoreSearchMatch(mk, activeWords);
+            rows.push_back({std::move(outcome.result.rows[i]), i, score});
+        }
         sortRows();
         volumes = m.m_controller->volumePresentationMap();
         m.endResetModel();
-        matches = result.matches;
-        truncated = result.truncated;
+        matches = outcome.result.matches;
+        truncated = outcome.result.truncated;
         empty = rows.empty();
-        words = wordsOf(m.m_query);
+        effectiveQuery = std::move(outcome.effectiveQuery);
+        partialMatch = outcome.partialMatch;
         const bool busyChangedNow = setBusy(false);
         emit m.resultChanged();
         if (busyChangedNow)
@@ -462,15 +617,49 @@ FileListModel::SortOrder SearchModel::sortOrder() const
 
 void SearchModel::setSortOrder(FileListModel::SortOrder order)
 {
-    if (d->sortOrder == order)
+    const bool orderChanged = d->sortOrder != order;
+    const bool relevanceChanged = d->sortByRelevance;
+    if (!orderChanged && !relevanceChanged)
         return;
     d->sortOrder = order;
+    d->sortByRelevance = false;
     if (!d->rows.empty()) {
         beginResetModel();
         d->sortRows();
         endResetModel();
     }
-    emit sortOrderChanged();
+    if (relevanceChanged)
+        emit sortByRelevanceChanged();
+    if (orderChanged)
+        emit sortOrderChanged();
+}
+
+bool SearchModel::sortByRelevance() const
+{
+    return d->sortByRelevance;
+}
+
+void SearchModel::setSortByRelevance(bool enabled)
+{
+    if (d->sortByRelevance == enabled)
+        return;
+    d->sortByRelevance = enabled;
+    if (!d->rows.empty()) {
+        beginResetModel();
+        d->sortRows();
+        endResetModel();
+    }
+    emit sortByRelevanceChanged();
+}
+
+QString SearchModel::effectiveQuery() const
+{
+    return d->effectiveQuery;
+}
+
+bool SearchModel::partialMatch() const
+{
+    return d->partialMatch;
 }
 
 int SearchModel::rowCount(const QModelIndex &parent) const

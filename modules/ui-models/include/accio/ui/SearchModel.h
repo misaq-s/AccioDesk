@@ -36,6 +36,12 @@ class SearchModel : public QAbstractListModel
     /// The query has text, the search is done and nothing matched.
     Q_PROPERTY(bool empty READ empty NOTIFY resultChanged)
     Q_PROPERTY(accio::ui::FileListModel::SortOrder sortOrder READ sortOrder WRITE setSortOrder NOTIFY sortOrderChanged)
+    /// When true, results are ordered by keyword match relevance instead of sortOrder.
+    Q_PROPERTY(bool sortByRelevance READ sortByRelevance WRITE setSortByRelevance NOTIFY sortByRelevanceChanged)
+    /// Non-empty when a fallback query (such as keyboard-layout swap or separator split) produced the results.
+    Q_PROPERTY(QString effectiveQuery READ effectiveQuery NOTIFY resultChanged)
+    /// True when strict all-word matching returned nothing and results come from partial keyword matches.
+    Q_PROPERTY(bool partialMatch READ partialMatch NOTIFY resultChanged)
 
 public:
     enum Role {
@@ -71,6 +77,10 @@ public:
     bool empty() const;
     FileListModel::SortOrder sortOrder() const;
     void setSortOrder(FileListModel::SortOrder order);
+    bool sortByRelevance() const;
+    void setSortByRelevance(bool enabled);
+    QString effectiveQuery() const;
+    bool partialMatch() const;
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -94,6 +104,7 @@ signals:
     void busyChanged();
     void resultChanged();
     void sortOrderChanged();
+    void sortByRelevanceChanged();
 
 private:
     struct Private;

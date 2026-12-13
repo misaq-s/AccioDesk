@@ -96,7 +96,10 @@ Item {
         }
     }
 
-    SearchModel { id: results }
+    SearchModel {
+        id: results
+        sortByRelevance: true
+    }
 
     // The count text comes from a function of the model; the extra arguments make the binding
     // run again when a new result arrives.
@@ -212,23 +215,34 @@ Item {
             model: results
             accessibleListName: qsTr("Search")
             showHighlights: true
+            showRelevanceSort: true
             showDate: page.width >= Theme.size.dateHideWidth
             currentFolderPath: browser.currentEntryId > 0
                                ? LibraryController.entryFolder(browser.currentEntryId)
                                : ""
             trailingStatusText: !page.hasQuery ? ""
                                 : (results.busy ? qsTr("Searching…")
-                                                : (results.truncated
-                                                   ? qsTr("Showing the first %1 results.").arg(results.countText)
-                                                   : results.countText))
+                                                : (results.partialMatch && results.effectiveQuery !== ""
+                                                   ? qsTr("Closest keyword matches for \"%1\" (%2)")
+                                                         .arg(results.effectiveQuery).arg(results.countText)
+                                                   : (results.partialMatch
+                                                      ? qsTr("Closest keyword matches (%1)").arg(results.countText)
+                                                      : (results.effectiveQuery !== ""
+                                                         ? qsTr("Showing results for \"%1\" (%2)")
+                                                               .arg(results.effectiveQuery).arg(results.countText)
+                                                         : (results.truncated
+                                                            ? qsTr("Showing the first %1 results.").arg(results.countText)
+                                                            : results.countText)))))
             emptyVisible: !page.hasQuery || results.empty
             emptyTitle: page.hasQuery ? qsTr("No file name contains this text.")
                                       : qsTr("Type a part of a file name.")
             emptySubtitle: page.hasQuery ? qsTr("Check the spelling, or try a shorter part of the name.")
                                          : ""
             onSortOrderSelected: order => {
-                if (results.sortOrder !== order)
-                    results.sortOrder = order
+                results.sortOrder = order
+            }
+            onRelevanceSortSelected: {
+                results.sortByRelevance = true
             }
             onOpenCurrentRequested: page.openCurrent()
             onShowInFolderRequested: page.showCurrentInFolder()

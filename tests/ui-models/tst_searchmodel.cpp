@@ -133,6 +133,10 @@ private slots:
     void unpluggedDriveRolesAndVolumesChanged();
     void sortOrderSortsResultsAndPersistsAcrossSearches();
     void libraryMutatedRerunsMatchingSearchOnly();
+    void relevanceSortRanksBestMatchFirst();
+    void separatorSplitFallbackFindsGluedQuery();
+    void keyboardLayoutSwapFallback();
+    void relaxedPartialKeywordMatchRanksByMatchCount();
 };
 
 void TstSearchModel::initTestCase()
@@ -1012,6 +1016,113 @@ void TstSearchModel::libraryMutatedRerunsMatchingSearchOnly()
     QVERIFY(env.lib.applyDelta(d).ok);
     emit c->libraryMutated(quint32{1} << int(Category::Document));
     QTRY_COMPARE(model.rowCount(), 2);
+}
+
+void TstSearchModel::relevanceSortRanksBestMatchFirst()
+{
+    using namespace test::rec;
+    using Order = ui::FileListModel::SortOrder;
+    Env env;
+    env.seed({file(u"000_subreport_202699.tmp", 2, Category::Document),
+              file(u"annual_report_2026_backup_copy.pdf", 3, Category::Document),
+              file(u"Report 2026.pdf", 4, Category::Document)});
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    SearchModel model;
+    QAbstractItemModelTester tester(&model);
+
+    QVERIFY(!model.sortByRelevance());
+    model.setSortByRelevance(true);
+    QVERIFY(model.sortByRelevance());
+
+    model.setQuery(QStringLiteral("report 2026"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 3);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("Report 2026.pdf"));
+    QCOMPARE(nameAt(model, 1), QStringLiteral("annual_report_2026_backup_copy.pdf"));
+    QCOMPARE(nameAt(model, 2), QStringLiteral("000_subreport_202699.tmp"));
+
+    // Selecting an explicit sort order disables relevance mode.
+    model.setSortOrder(Order::NameAscending);
+    QVERIFY(!model.sortByRelevance());
+    QCOMPARE(nameAt(model, 0), QStringLiteral("000_subreport_202699.tmp"));
+
+    // Re-enabling relevance restores best match order.
+    model.setSortByRelevance(true);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("Report 2026.pdf"));
+}
+
+void TstSearchModel::separatorSplitFallbackFindsGluedQuery()
+{
+    using namespace test::rec;
+    Env env;
+    env.seed({file(u"Holiday Photo 2024.JPG", 2, Category::Image),
+              file(u"other.txt", 3, Category::Document)});
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    SearchModel model;
+    QAbstractItemModelTester tester(&model);
+
+    model.setQuery(QStringLiteral("holiday_2024"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("Holiday Photo 2024.JPG"));
+    QCOMPARE(model.effectiveQuery(), QStringLiteral("holiday 2024"));
+    QVERIFY(!model.partialMatch());
+    QCOMPARE(highlightsAt(model, 0), (QList<QPoint>{QPoint(0, 7), QPoint(14, 4)}));
+}
+
+void TstSearchModel::keyboardLayoutSwapFallback()
+{
+    using namespace test::rec;
+    Env env;
+    env.seed({file(u"\u0633\u0644\u0627\u0645 \u062F\u0646\u06CC\u0627.txt", 2, Category::Document),
+              file(u"project_plan.pdf", 3, Category::Document)});
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    SearchModel model;
+    QAbstractItemModelTester tester(&model);
+
+    // Typed "sghl" with English layout -> matches "سلام دنیا.txt"
+    model.setQuery(QStringLiteral("sghl"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("\u0633\u0644\u0627\u0645 \u062F\u0646\u06CC\u0627.txt"));
+    QCOMPARE(model.effectiveQuery(), QStringLiteral("\u0633\u0644\u0627\u0645"));
+    QVERIFY(!model.partialMatch());
+    QCOMPARE(highlightsAt(model, 0), (QList<QPoint>{QPoint(0, 4)}));
+
+    // Typed "حقختثزف" with Persian layout -> matches "project_plan.pdf"
+    model.setQuery(QStringLiteral("\u062D\u0642\u062E\u062A\u062B\u0632\u0641"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("project_plan.pdf"));
+    QCOMPARE(model.effectiveQuery(), QStringLiteral("project"));
+    QVERIFY(!model.partialMatch());
+    QCOMPARE(highlightsAt(model, 0), (QList<QPoint>{QPoint(0, 7)}));
+}
+
+void TstSearchModel::relaxedPartialKeywordMatchRanksByMatchCount()
+{
+    using namespace test::rec;
+    Env env;
+    env.seed({file(u"summer_notes.txt", 2, Category::Document),
+              file(u"summer_2026_tehran.jpg", 3, Category::Image),
+              file(u"unrelated.pdf", 4, Category::Document)});
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    SearchModel model;
+    QAbstractItemModelTester tester(&model);
+    model.setSortByRelevance(true);
+
+    // None of the files has all 3 words; relaxed fallback matches 2/3 before 1/3.
+    model.setQuery(QStringLiteral("summer vacation tehran"));
+    QTRY_VERIFY(!model.busy());
+    QVERIFY(model.partialMatch());
+    QCOMPARE(model.count(), 2);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("summer_2026_tehran.jpg"));
+    QCOMPARE(nameAt(model, 1), QStringLiteral("summer_notes.txt"));
+    QCOMPARE(highlightsAt(model, 0), (QList<QPoint>{QPoint(0, 6), QPoint(12, 6)}));
 }
 
 QTEST_GUILESS_MAIN(TstSearchModel)

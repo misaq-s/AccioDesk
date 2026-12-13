@@ -16,6 +16,8 @@ Item {
     property string accessibleListName: qsTr("Files")
     // Mirrors FileListModel::SortOrder values: 0 NameAsc, 1 NameDesc, 2 Newest, 3 Oldest, 4 Largest, 5 Smallest
     property int sortOrder: (model && model.sortOrder !== undefined) ? model.sortOrder : 0
+    property bool showRelevanceSort: false
+    property bool sortByRelevance: (model && model.sortByRelevance !== undefined) ? model.sortByRelevance : false
     property string viewMode: "list" // "list" | "grid"
     property bool showSortChips: true
     property bool showViewToggle: true
@@ -32,6 +34,7 @@ Item {
     property alias toolbarExtra: extraToolbarSlot.data
 
     signal sortOrderSelected(int order)
+    signal relevanceSortSelected()
     signal openCurrentRequested()
     signal showInFolderRequested()
     signal escapeWhenPeekClosed()
@@ -95,12 +98,24 @@ Item {
     }
 
     function chooseSort(first: int, opposite: int) {
-        const next = pane.sortOrder === first ? opposite : first
+        const next = (!pane.sortByRelevance && pane.sortOrder === first) ? opposite : first
         if (pane.model && pane.model.sortOrder !== undefined)
             pane.model.sortOrder = next
         else
             pane.sortOrder = next
         pane.sortOrderSelected(next)
+        pane.setCurrentIndex(0)
+        list.positionViewAtBeginning()
+        grid.positionViewAtBeginning()
+        pane.focusActiveView()
+    }
+
+    function chooseRelevanceSort() {
+        if (pane.model && pane.model.sortByRelevance !== undefined)
+            pane.model.sortByRelevance = true
+        else
+            pane.sortByRelevance = true
+        pane.relevanceSortSelected()
         pane.setCurrentIndex(0)
         list.positionViewAtBeginning()
         grid.positionViewAtBeginning()
@@ -175,27 +190,33 @@ Item {
                 visible: pane.showSortChips || pane.showViewToggle || pane.trailingStatusText !== ""
 
                 ChoiceChip {
+                    visible: pane.showSortChips && pane.showRelevanceSort
+                    text: qsTr("Best match")
+                    checked: pane.sortByRelevance
+                    onClicked: pane.chooseRelevanceSort()
+                }
+                ChoiceChip {
                     visible: pane.showSortChips
                     text: qsTr("Name")
-                    checked: pane.sortOrder === 0 || pane.sortOrder === 1
+                    checked: !pane.sortByRelevance && (pane.sortOrder === 0 || pane.sortOrder === 1)
                     onClicked: pane.chooseSort(0, 1)
                 }
                 ChoiceChip {
                     visible: pane.showSortChips
                     text: qsTr("Newest")
-                    checked: pane.sortOrder === 2
+                    checked: !pane.sortByRelevance && pane.sortOrder === 2
                     onClicked: pane.chooseSort(2, 2)
                 }
                 ChoiceChip {
                     visible: pane.showSortChips
                     text: qsTr("Largest")
-                    checked: pane.sortOrder === 4 || pane.sortOrder === 5
+                    checked: !pane.sortByRelevance && (pane.sortOrder === 4 || pane.sortOrder === 5)
                     onClicked: pane.chooseSort(4, 5)
                 }
                 ChoiceChip {
                     visible: pane.showSortChips
                     text: qsTr("Oldest")
-                    checked: pane.sortOrder === 3
+                    checked: !pane.sortByRelevance && pane.sortOrder === 3
                     onClicked: pane.chooseSort(3, 3)
                 }
 
