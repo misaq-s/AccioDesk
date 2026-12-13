@@ -137,6 +137,7 @@ private slots:
     void separatorSplitFallbackFindsGluedQuery();
     void keyboardLayoutSwapFallback();
     void relaxedPartialKeywordMatchRanksByMatchCount();
+    void foldersInSearchResults();
 };
 
 void TstSearchModel::initTestCase()
@@ -396,18 +397,20 @@ void TstSearchModel::multiTypeSelection()
     QTRY_VERIFY(!model.busy());
     QCOMPARE(env.lib.searchSpecs().back().categoryMask, bit(Category::Audio) | bit(Category::Other));
 
-    // All six types equal the empty list.
-    model.setCategoryKeys({QStringLiteral("image"), QStringLiteral("video"), QStringLiteral("audio"),
-                           QStringLiteral("document"), QStringLiteral("archive"), QStringLiteral("other")});
+    // All seven types equal the empty list.
+    model.setCategoryKeys({QStringLiteral("folder"), QStringLiteral("image"), QStringLiteral("video"),
+                           QStringLiteral("audio"), QStringLiteral("document"), QStringLiteral("archive"),
+                           QStringLiteral("other")});
     QVERIFY(model.categoryKeys().isEmpty());
     QTRY_VERIFY(!model.busy());
     QCOMPARE(env.lib.searchSpecs().back().categoryMask, std::uint32_t(0));
+    model.toggleCategory(QStringLiteral("folder"));
     model.toggleCategory(QStringLiteral("image"));
     model.toggleCategory(QStringLiteral("video"));
     model.toggleCategory(QStringLiteral("audio"));
     model.toggleCategory(QStringLiteral("document"));
     model.toggleCategory(QStringLiteral("archive"));
-    QCOMPARE(model.categoryKeys().size(), 5);
+    QCOMPARE(model.categoryKeys().size(), 6);
     model.toggleCategory(QStringLiteral("other"));
     QVERIFY(model.categoryKeys().isEmpty());
     QTRY_VERIFY(!model.busy());
@@ -450,17 +453,19 @@ void TstSearchModel::matchCounts()
 
     model.setQuery(QStringLiteral("holiday"));
     QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.matchCountText(QStringLiteral("folder")), QStringLiteral("1"));
     QCOMPARE(model.matchCountText(QStringLiteral("image")), QStringLiteral("2"));
     QCOMPARE(model.matchCountText(QStringLiteral("document")), QStringLiteral("1"));
     QCOMPARE(model.matchCountText(QStringLiteral("archive")), QStringLiteral("1"));
     QCOMPARE(model.matchCountText(QStringLiteral("video")), QStringLiteral("0"));
-    QCOMPARE(model.matchCountText(QStringLiteral("all")), QStringLiteral("4"));
-    QCOMPARE(model.matchCountText(QString()), QStringLiteral("4"));
+    QCOMPARE(model.matchCountText(QStringLiteral("all")), QStringLiteral("5"));
+    QCOMPARE(model.matchCountText(QString()), QStringLiteral("5"));
     QCOMPARE(model.matchCountText(QStringLiteral("bogus")), QStringLiteral("0"));
 
     env.prefs.setLanguage(QStringLiteral("fa"));
+    QCOMPARE(model.matchCountText(QStringLiteral("folder")), QStringLiteral("\u06F1"));
     QCOMPARE(model.matchCountText(QStringLiteral("image")), QStringLiteral("\u06F2"));
-    QCOMPARE(model.matchCountText(QStringLiteral("all")), QStringLiteral("\u06F4"));
+    QCOMPARE(model.matchCountText(QStringLiteral("all")), QStringLiteral("\u06F5"));
 }
 
 void TstSearchModel::truncatedResult()
@@ -1123,6 +1128,71 @@ void TstSearchModel::relaxedPartialKeywordMatchRanksByMatchCount()
     QCOMPARE(nameAt(model, 0), QStringLiteral("summer_2026_tehran.jpg"));
     QCOMPARE(nameAt(model, 1), QStringLiteral("summer_notes.txt"));
     QCOMPARE(highlightsAt(model, 0), (QList<QPoint>{QPoint(0, 6), QPoint(12, 6)}));
+}
+
+void TstSearchModel::foldersInSearchResults()
+{
+    using namespace test::rec;
+    Env env;
+    // Root is seeded by env.seed as id=1 ("C:\") or we can include a matching root explicitly.
+    core::ScanRecord matchingRoot = root(u"D:\\setup_root", 10);
+    core::ScanRecord folderExe = file(u"setup.exe", 11, Category::Folder, 0, 1731504600000, 0, 10);
+    core::ScanRecord fileExe = file(u"setup.exe", 12, Category::Other, 2048, 1731504600000, 0, 10);
+    core::ScanRecord folderBackup = file(u"project_backup_2026", 13, Category::Folder, 0, 1731504600000, 0, 10);
+    env.lib.seed({u"D:\\setup_root", u"Data", 9}, {matchingRoot, folderExe, fileExe, folderBackup});
+
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    SearchModel model;
+    QAbstractItemModelTester tester(&model);
+
+    // Search "setup": finds both folder "setup.exe" and file "setup.exe", never the root "D:\setup_root".
+    model.setQuery(QStringLiteral("setup"));
+    QTRY_VERIFY(!model.busy());
+    QVERIFY(env.lib.searchSpecs().back().includeFolders);
+    QCOMPARE(model.count(), 2);
+    QCOMPARE(model.matchCountText(QStringLiteral("folder")), QStringLiteral("1"));
+    QCOMPARE(model.matchCountText(QStringLiteral("other")), QStringLiteral("1"));
+    QCOMPARE(model.matchCountText(QStringLiteral("all")), QStringLiteral("2"));
+
+    int folderRow = -1;
+    int fileRow = -1;
+    for (int i = 0; i < model.count(); ++i) {
+        if (model.data(model.index(i, 0), SearchModel::CategoryKeyRole).toString() == QLatin1String("folder"))
+            folderRow = i;
+        else
+            fileRow = i;
+    }
+    QVERIFY(folderRow >= 0 && fileRow >= 0);
+    QCOMPARE(model.data(model.index(folderRow, 0), SearchModel::ProgramRole).toBool(), false);
+    QCOMPARE(model.data(model.index(folderRow, 0), SearchModel::SizeTextRole).toString(), QString());
+    QCOMPARE(model.data(model.index(fileRow, 0), SearchModel::ProgramRole).toBool(), true);
+    QCOMPARE(model.data(model.index(fileRow, 0), SearchModel::SizeTextRole).toString(), QStringLiteral("2.0\u00A0KiB"));
+
+    // Filtering to "folder" chip returns only the folder.
+    model.toggleCategory(QStringLiteral("folder"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(model.data(model.index(0, 0), SearchModel::CategoryKeyRole).toString(), QStringLiteral("folder"));
+
+    // Separator split + relaxed partial match still finds folders.
+    model.setQuery(QStringLiteral("project_2026"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(nameAt(model, 0), QStringLiteral("project_backup_2026"));
+
+    // Live mutation on bit 0 (Category::Folder) refreshes an active "all" search.
+    model.toggleCategory(QStringLiteral("all"));
+    model.setQuery(QStringLiteral("setup"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.count(), 2);
+
+    core::IndexDelta delta;
+    delta.volume = 1;
+    delta.upserts.push_back(file(u"setup_extra_dir", 14, Category::Folder, 0, 1731504600000, 0, 10));
+    QVERIFY(env.lib.applyDelta(delta).ok);
+    emit c->libraryMutated(quint32{1} << int(Category::Folder));
+    QTRY_COMPARE(model.count(), 3);
 }
 
 QTEST_GUILESS_MAIN(TstSearchModel)

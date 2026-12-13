@@ -20,6 +20,7 @@ Item {
 
     readonly property var types: [
         { key: "all", text: qsTr("All") },
+        { key: "folder", text: qsTr("Folders") },
         { key: "image", text: qsTr("Photos") },
         { key: "video", text: qsTr("Videos") },
         { key: "audio", text: qsTr("Music") },
@@ -163,7 +164,7 @@ Item {
                 id: searchField
                 Layout.fillWidth: true
                 editable: true
-                placeholderText: qsTr("Search file names")
+                placeholderText: qsTr("Search file and folder names")
                 shortcutText: "Ctrl+F"
                 onTextChanged: {
                     results.query = searchField.text
@@ -234,8 +235,8 @@ Item {
                                                             ? qsTr("Showing the first %1 results.").arg(results.countText)
                                                             : results.countText)))))
             emptyVisible: !page.hasQuery || results.empty
-            emptyTitle: page.hasQuery ? qsTr("No file name contains this text.")
-                                      : qsTr("Type a part of a file name.")
+            emptyTitle: page.hasQuery ? qsTr("No file or folder name contains this text.")
+                                      : qsTr("Type a part of a file or folder name.")
             emptySubtitle: page.hasQuery ? qsTr("Check the spelling, or try a shorter part of the name.")
                                          : ""
             onSortOrderSelected: order => {

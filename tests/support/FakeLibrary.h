@@ -675,7 +675,8 @@ private:
 
     private:
         /// Brute force: every word of the match key of the text must be inside the match key of
-        /// the name; rows in sort key order, then id; folders never match.
+        /// the name; rows in sort key order, then id; scan roots never match, and folders match
+        /// only when spec.includeFolders is true.
         void runSearch(const core::SearchSpec &spec, core::SearchResult &result)
         {
             std::vector<std::u16string> words;
@@ -697,7 +698,9 @@ private:
             std::vector<Hit> hits;
             std::lock_guard lock(m_lib.m_mutex);
             for (const auto &[id, rec] : m_lib.m_recs) {
-                if (rec.r.category == core::Category::Folder)
+                if (rec.r.flags & core::EntryFlags::Root)
+                    continue;
+                if (rec.r.category == core::Category::Folder && !spec.includeFolders)
                     continue;
                 const std::u16string key = m_lib.matchKey(rec.r.name);
                 const bool all = std::all_of(words.begin(), words.end(), [&key](const auto &w) {

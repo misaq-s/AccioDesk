@@ -264,6 +264,10 @@
         <translation>همه فایل‌ها</translation>
     </message>
     <message>
+        <source>Folder</source>
+        <translation>فولدر</translation>
+    </message>
+    <message>
         <source>Photos</source>
         <translation>عکس‌ها</translation>
     </message>
@@ -550,6 +554,10 @@
         <translation>همه</translation>
     </message>
     <message>
+        <source>Folders</source>
+        <translation>فولدرها</translation>
+    </message>
+    <message>
         <source>Photos</source>
         <translation>عکس‌ها</translation>
     </message>
@@ -574,8 +582,8 @@
         <translation>سایر</translation>
     </message>
     <message>
-        <source>Search file names</source>
-        <translation>جستجوی نام فایل‌ها</translation>
+        <source>Search file and folder names</source>
+        <translation>جستجوی نام فایل‌ها و فولدرها</translation>
     </message>
     <message>
         <source>%1 (%2)</source>
@@ -590,12 +598,12 @@
         <translation>%1 نتیجه‌ی اول نمایش داده می‌شود.</translation>
     </message>
     <message>
-        <source>No file name contains this text.</source>
-        <translation>هیچ نام فایلی شامل این متن نیست.</translation>
+        <source>No file or folder name contains this text.</source>
+        <translation>هیچ فایل یا فولدری با این نام پیدا نشد.</translation>
     </message>
     <message>
-        <source>Type a part of a file name.</source>
-        <translation>بخشی از نام فایل را بنویسید.</translation>
+        <source>Type a part of a file or folder name.</source>
+        <translation>بخشی از نام یک فایل یا فولدر را بنویسید.</translation>
     </message>
     <message>
         <source>Check the spelling, or try a shorter part of the name.</source>
@@ -796,6 +804,10 @@
         <translation>برای باز کردن این فایل، درایو را وصل کنید.</translation>
     </message>
     <message>
+        <source>Connect the drive to open this folder.</source>
+        <translation>برای باز کردن این فولدر، درایو را وصل کنید.</translation>
+    </message>
+    <message>
         <source>Preview</source>
         <translation>پیش‌نمایش</translation>
     </message>
@@ -828,6 +840,10 @@
         <translation>پوشه</translation>
     </message>
     <message>
+        <source>Location</source>
+        <translation>مسیر</translation>
+    </message>
+    <message>
         <source>Drive</source>
         <translation>درایو</translation>
     </message>
@@ -840,8 +856,16 @@
         <translation>باز کردن</translation>
     </message>
     <message>
+        <source>Open folder</source>
+        <translation>باز کردن فولدر</translation>
+    </message>
+    <message>
         <source>Show in folder</source>
         <translation>نمایش در پوشه</translation>
+    </message>
+    <message>
+        <source>Show in parent folder</source>
+        <translation>نمایش در فولدر والد</translation>
     </message>
     <message>
         <source>Space toggles preview. Arrow keys move between files.</source>

@@ -25,7 +25,7 @@ class SearchModel : public QAbstractListModel
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
     /// "" or "all" = every category; "image", "video", ... = one category.
     Q_PROPERTY(QString categoryKey READ categoryKey WRITE setCategoryKey NOTIFY categoryKeyChanged)
-    /// The selected types ("image", "video", "audio", "document", "archive", "other"); empty = every type.
+    /// The selected types ("folder", "image", "video", "audio", "document", "archive", "other"); empty = every type.
     Q_PROPERTY(QStringList categoryKeys READ categoryKeys WRITE setCategoryKeys NOTIFY categoryKeysChanged)
     /// A search is waiting for the typing pause or is running.
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)

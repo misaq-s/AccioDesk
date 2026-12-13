@@ -37,6 +37,7 @@ QtObject {
     function forCategory(key: string): string {
         switch (key) {
         case "all": return files
+        case "folder": return folder
         case "image": return image
         case "video": return filmStrip
         case "audio": return musicNotes

@@ -34,6 +34,8 @@ QString toQString(const std::u16string &text)
 
 std::optional<core::Category> categoryOfKey(const QString &key)
 {
+    if (key == QLatin1String("folder"))
+        return core::Category::Folder;
     return detail::categoryForKey(key);
 }
 
@@ -199,6 +201,7 @@ struct SearchModel::Private {
         Request request;
         request.number = latest;
         request.spec.text = m.m_query.toStdU16String();
+        request.spec.includeFolders = true;
         for (const QString &key : std::as_const(m.m_categoryKeys)) {
             if (const auto category = categoryOfKey(key))
                 request.spec.categoryMask |= std::uint32_t{1} << int(*category);
@@ -219,7 +222,7 @@ struct SearchModel::Private {
 
     static bool matchesCategoryFilter(const core::SearchSpec &spec, core::Category cat)
     {
-        if (cat == core::Category::Folder)
+        if (cat == core::Category::Folder && !spec.includeFolders)
             return false;
         if (spec.categoryMask != 0)
             return (spec.categoryMask & (std::uint32_t{1} << int(cat))) != 0;
@@ -294,6 +297,7 @@ struct SearchModel::Private {
                 }
                 core::SearchSpec wordSpec;
                 wordSpec.text = uniqueWords[i];
+                wordSpec.includeFolders = spec.includeFolders;
                 wordSpec.limit = std::min(spec.limit, kPerWordLimit);
                 core::SearchResult wordRes = reader.search(wordSpec, cancel);
                 if (cancel.load() || wordRes.cancelled) {
@@ -311,10 +315,11 @@ struct SearchModel::Private {
                 };
                 std::vector<ScoredRow> filtered;
                 core::SearchResult relaxed;
+                const std::size_t minCat = spec.includeFolders ? 0 : 1;
                 for (auto &kv : mergedById) {
                     const core::Category cat = kv.second.category;
                     const auto catIdx = static_cast<std::size_t>(cat);
-                    if (catIdx > 0 && catIdx < relaxed.matches.size())
+                    if (catIdx >= minCat && catIdx < relaxed.matches.size())
                         ++relaxed.matches[catIdx];
                     if (matchesCategoryFilter(spec, cat)) {
                         const std::u16string mk = text::matchKey(QStringView(kv.second.name));
@@ -484,7 +489,7 @@ SearchModel::SearchModel(QObject *parent)
     connect(m_controller, &LibraryController::libraryMutated, this, [this](quint32 categoryMask) {
         if (m_query.trimmed().isEmpty())
             return;
-        quint32 activeMask = ~quint32{1};
+        quint32 activeMask = ~quint32{0};
         if (!m_categoryKeys.isEmpty()) {
             activeMask = 0;
             for (const QString &key : std::as_const(m_categoryKeys)) {
@@ -538,9 +543,10 @@ void SearchModel::setCategoryKey(const QString &key)
 
 void SearchModel::setCategoryKeys(const QStringList &keys)
 {
-    static const QStringList order{QStringLiteral("image"),    QStringLiteral("video"),
-                                   QStringLiteral("audio"),    QStringLiteral("document"),
-                                   QStringLiteral("archive"),  QStringLiteral("other")};
+    static const QStringList order{QStringLiteral("folder"),   QStringLiteral("image"),
+                                   QStringLiteral("video"),    QStringLiteral("audio"),
+                                   QStringLiteral("document"), QStringLiteral("archive"),
+                                   QStringLiteral("other")};
     QStringList canonical;
     for (const QString &candidate : order) {
         if (keys.contains(candidate))
@@ -681,13 +687,15 @@ QVariant SearchModel::data(const QModelIndex &index, int role) const
     case EntryIdRole:
         return qint64(row.id);
     case SizeTextRole:
+        if (row.category == core::Category::Folder)
+            return QString();
         return locale::formatSize(row.size, m_controller->language());
     case DateTextRole:
         return locale::formatDateTime(row.mtimeMs, m_controller->language(), m_controller->zone());
     case CategoryKeyRole:
         return QString::fromLatin1(core::categoryId(row.category));
     case ProgramRole:
-        return classify::isProgramFileName(row.name);
+        return row.category != core::Category::Folder && classify::isProgramFileName(row.name);
     case OnlineOnlyRole:
         return (row.flags & core::EntryFlags::OnlineOnly) != 0;
     case ThumbKeyRole:
@@ -724,7 +732,7 @@ QString SearchModel::matchCountText(const QString &categoryKey) const
 {
     qint64 value = 0;
     if (isAllKey(categoryKey)) {
-        for (std::size_t i = 1; i < d->matches.size(); ++i)
+        for (std::size_t i = 0; i < d->matches.size(); ++i)
             value += d->matches[i];
     } else if (const auto category = categoryOfKey(categoryKey)) {
         value = d->matches[std::size_t(*category)];

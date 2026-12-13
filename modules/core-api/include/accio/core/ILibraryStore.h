@@ -57,23 +57,27 @@ struct ViewSpec {
     std::int64_t modifiedSinceMs = 0;
 };
 
-/// A file name search (F-025).
+/// A file or folder name search (F-025).
 struct SearchSpec {
     /// What the user typed. Words are separated by spaces; an entry matches when every word is
     /// part of its name (compared through the match key of the name text engine).
     std::u16string text;
-    /// One category, or nullopt for every category. Folders are never results.
+    /// One category, or nullopt for every allowed category.
     std::optional<Category> category;
     /// Bit mask of the categories to return: bit (1 << numeric Category value). 0: use `category` (one category or all).
     std::uint32_t categoryMask = 0;
+    /// When true, non-root folders (Category::Folder without EntryFlags::Root) are counted in
+    /// matches[0] and returned when permitted by category / categoryMask. Scan roots are never returned.
+    bool includeFolders = false;
     /// Largest number of rows to return (1 to 10,000).
     int limit = 2000;
 };
 
 struct SearchResult {
     std::vector<EntryRow> rows; ///< in name order (sort key, then id)
-    /// Number of matching files per category (index = numeric Category value), counted over all
-    /// matches of the text in every category, also beyond the limit. Folder stays 0.
+    /// Number of matching entries per category (index = numeric Category value), counted over all
+    /// matches of the text in every allowed category, also beyond the limit.
+    /// Folder (index 0) stays 0 unless SearchSpec::includeFolders is true.
     std::array<std::int64_t, kCategoryCount> matches{};
     bool truncated = false; ///< more rows matched than the limit
     bool cancelled = false; ///< the cancel flag stopped the search; rows and matches are not complete

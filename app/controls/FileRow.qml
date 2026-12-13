@@ -35,7 +35,8 @@ Item {
     Accessible.role: Accessible.ListItem
     Accessible.name: name
                      + (!driveConnected ? ", " + qsTr("not connected") : "")
-                     + ", " + sizeText + ", " + dateText
+                     + (sizeText !== "" ? ", " + sizeText : "")
+                     + ", " + dateText
     Accessible.selected: current
 
     Rectangle {

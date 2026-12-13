@@ -573,7 +573,8 @@ private:
             if ((++fetched % 1000) == 0 && cancel.load(std::memory_order_relaxed))
                 return false;
             const int cat = q.value(1).toInt();
-            if (cat <= 0 || cat >= core::kCategoryCount)
+            const int minCat = spec.includeFolders ? 0 : 1;
+            if (cat < minCat || cat >= core::kCategoryCount)
                 return true;
             ++result.matches[static_cast<std::size_t>(cat)];
             // matches[] above counts every category; only the returned rows are narrowed here.
@@ -637,14 +638,21 @@ private:
         for (qsizetype i = 0; i < words.size(); ++i)
             checks += QStringLiteral(" AND instr(%1key, ?) > 0").arg(phrases.isEmpty() ? QString() : QStringLiteral("e."));
 
+        const QString ftsFilter = spec.includeFolders
+            ? QStringLiteral("(e.flags & %1) = 0").arg(static_cast<int>(core::EntryFlags::Root))
+            : QStringLiteral("e.cat <> 0");
+        const QString scanFilter = spec.includeFolders
+            ? QStringLiteral("(flags & %1) = 0").arg(static_cast<int>(core::EntryFlags::Root))
+            : QStringLiteral("cat <> 0");
+
         Collector col{spec, cancel, limit, result, {}};
         bool stopped = false;
         if (!phrases.isEmpty()) {
             QSqlQuery q(db);
             q.setForwardOnly(true);
             if (!q.prepare(QStringLiteral("SELECT e.id, e.cat, e.skey FROM entries_fts CROSS JOIN entries AS e "
-                                          "ON e.id = entries_fts.rowid WHERE entries_fts MATCH ? AND e.cat <> 0")
-                           + checks))
+                                          "ON e.id = entries_fts.rowid WHERE entries_fts MATCH ? AND ")
+                           + ftsFilter + checks))
                 return {};
             int bind = 0;
             q.bindValue(bind++, phrases.join(QStringLiteral(" AND ")));
@@ -665,8 +673,8 @@ private:
             maxQ.finish();
             QSqlQuery q(db);
             q.setForwardOnly(true);
-            if (!q.prepare(QStringLiteral("SELECT id, cat, skey FROM entries WHERE id > ? AND id <= ? AND cat <> 0")
-                           + checks))
+            if (!q.prepare(QStringLiteral("SELECT id, cat, skey FROM entries WHERE id > ? AND id <= ? AND ")
+                           + scanFilter + checks))
                 return {};
             for (qlonglong lo = 0; lo < maxId && !stopped; lo += kChunk) {
                 if (cancel.load(std::memory_order_relaxed)) {

@@ -26,6 +26,7 @@ QtObject {
     function categoryColor(key: string): color {
         switch (key) {
         case "all": return color.cardAll
+        case "folder": return color.accentText
         case "image": return color.cardPhotos
         case "video": return color.cardVideos
         case "audio": return color.cardMusic

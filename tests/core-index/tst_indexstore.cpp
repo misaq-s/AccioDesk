@@ -172,6 +172,7 @@ private slots:
     void searchCategoriesLimitAndOrder();
     void searchCancel();
     void searchCategoryMask();
+    void searchIncludeFolders();
     void searchDuringScanIsEmpty();
     void searchEqualsBruteForce();
     void volumesSummary();
@@ -1499,6 +1500,55 @@ void TstIndexStore::searchCategoryMask()
     // Mask 0 keeps the old behaviour.
     QCOMPARE(search(0, 2000).rows.size(), std::size_t(6));
     QCOMPARE(namesOf(search(0, 2000, Category::Audio).rows), QStringList{QStringLiteral("mix_c.mp3")});
+}
+
+void TstIndexStore::searchIncludeFolders()
+{
+    Maker m;
+    ScanRecord root = m.make(u"D:\\ProjectsRoot", Category::Folder, 0, {}, core::EntryFlags::Root);
+    ScanRecord projects = m.make(u"Projects", Category::Folder, 0, root.fid);
+    ScanRecord abFolder = m.make(u"ab_folder", Category::Folder, 0, root.fid);
+    ScanRecord projectsTxt = m.make(u"projects.txt", Category::Document, 10, projects.fid);
+    ScanRecord abTxt = m.make(u"ab_note.txt", Category::Document, 20, abFolder.fid);
+
+    Filled f;
+    QVERIFY(f.init({root, projects, abFolder, projectsTxt, abTxt}));
+
+    const auto search = [&](const QString &text, bool includeFolders, std::uint32_t mask = 0,
+                            std::optional<Category> cat = std::nullopt) {
+        std::atomic<bool> cancel{false};
+        core::SearchSpec spec;
+        spec.text = u16(text);
+        spec.includeFolders = includeFolders;
+        spec.categoryMask = mask;
+        spec.category = cat;
+        return f.reader->search(spec, cancel);
+    };
+
+    // Default includeFolders = false still excludes folders and keeps matches[0] == 0.
+    const auto filesOnly = search(QStringLiteral("projects"), false);
+    QCOMPARE(namesOf(filesOnly.rows), QStringList{QStringLiteral("projects.txt")});
+    QCOMPARE(filesOnly.matches[static_cast<std::size_t>(Category::Folder)], qint64(0));
+
+    // FTS path (>= 3 chars) with includeFolders = true returns non-root folder and file, never Root.
+    const auto ftsWithFolders = search(QStringLiteral("projects"), true);
+    QCOMPARE(namesOf(ftsWithFolders.rows), (QStringList{QStringLiteral("Projects"), QStringLiteral("projects.txt")}));
+    QCOMPARE(ftsWithFolders.matches[static_cast<std::size_t>(Category::Folder)], qint64(1));
+    QCOMPARE(ftsWithFolders.matches[static_cast<std::size_t>(Category::Document)], qint64(1));
+
+    // Short-word scan path (< 3 chars) also returns non-root folders and excludes Root.
+    const auto shortWithFolders = search(QStringLiteral("ab"), true);
+    QCOMPARE(namesOf(shortWithFolders.rows), (QStringList{QStringLiteral("ab_folder"), QStringLiteral("ab_note.txt")}));
+    QCOMPARE(shortWithFolders.matches[static_cast<std::size_t>(Category::Folder)], qint64(1));
+    QCOMPARE(shortWithFolders.matches[static_cast<std::size_t>(Category::Document)], qint64(1));
+
+    // Filtering strictly to Category::Folder via category or categoryMask (bit 0).
+    const auto folderOnlyCat = search(QStringLiteral("projects"), true, 0, Category::Folder);
+    QCOMPARE(namesOf(folderOnlyCat.rows), QStringList{QStringLiteral("Projects")});
+    QCOMPARE(folderOnlyCat.matches[static_cast<std::size_t>(Category::Document)], qint64(1));
+
+    const auto folderOnlyMask = search(QStringLiteral("ab"), true, std::uint32_t{1} << static_cast<int>(Category::Folder));
+    QCOMPARE(namesOf(folderOnlyMask.rows), QStringList{QStringLiteral("ab_folder")});
 }
 
 void TstIndexStore::searchDuringScanIsEmpty()

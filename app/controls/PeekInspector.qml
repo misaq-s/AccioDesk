@@ -26,8 +26,10 @@ Item {
     signal openRequested()
     signal showInFolderRequested()
 
+    readonly property bool isFolder: categoryKey === "folder"
     readonly property string offlineReason: !driveConnected
-        ? qsTr("Connect the drive to open this file.")
+        ? (isFolder ? qsTr("Connect the drive to open this folder.")
+                    : qsTr("Connect the drive to open this file."))
         : ""
 
     implicitWidth: Theme.size.peekPanelWidth
@@ -219,11 +221,13 @@ Item {
                     rowSpacing: Theme.space.xs
 
                     AText {
+                        visible: !panel.isFolder
                         text: qsTr("Size")
                         role: Theme.caption
                         color: Theme.color.textMuted
                     }
                     AText {
+                        visible: !panel.isFolder
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: panel.sizeText
@@ -246,7 +250,7 @@ Item {
 
                     AText {
                         Layout.alignment: Qt.AlignTop
-                        text: qsTr("Folder")
+                        text: panel.isFolder ? qsTr("Location") : qsTr("Folder")
                         role: Theme.caption
                         color: Theme.color.textMuted
                     }
@@ -285,14 +289,14 @@ Item {
 
                     ActionButton {
                         kind: "primary"
-                        text: qsTr("Open")
+                        text: panel.isFolder ? qsTr("Open folder") : qsTr("Open")
                         softDisabled: !panel.driveConnected || !panel.hasSelection
                         disabledReason: panel.offlineReason
                         onClicked: panel.openRequested()
                     }
                     ActionButton {
                         kind: "secondary"
-                        text: qsTr("Show in folder")
+                        text: panel.isFolder ? qsTr("Show in parent folder") : qsTr("Show in folder")
                         glyph: Theme.icon.folderOpen
                         softDisabled: !panel.driveConnected || !panel.hasSelection
                         disabledReason: panel.offlineReason
