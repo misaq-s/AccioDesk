@@ -20,8 +20,11 @@ using accio::text::matchKeyWithMap;
 using accio::text::NameRange;
 using accio::text::nameRangeForKeyRange;
 using accio::text::realExtension;
+using accio::text::scoreSearchMatch;
 using accio::text::sortKey;
 using accio::text::sortKeyBytes;
+using accio::text::splitKeywordSeparators;
+using accio::text::swapKeyboardLayout;
 
 namespace {
 
@@ -118,6 +121,10 @@ private slots:
 
     void matchKeyWithMapVectors_data();
     void matchKeyWithMapVectors();
+
+    void swapKeyboardLayoutVectors();
+    void splitKeywordSeparatorsVectors();
+    void scoreSearchMatchRanking();
 
     void nameRangeForKeyRangeVectors_data();
     void nameRangeForKeyRangeVectors();
@@ -556,6 +563,61 @@ void TstNameText::sortKeyBenchmark300k()
 #ifdef NDEBUG
     QVERIFY2(elapsedMs < 500, "sortKey 300k exceeded 0.5 s Release budget");
 #endif
+}
+
+void TstNameText::swapKeyboardLayoutVectors()
+{
+    // English QWERTY -> Persian
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("sghl")),
+             std::u16string(u"\u0633\u0644\u0627\u0645")); // سلام
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("u;s")),
+             std::u16string(u"\u0639\u06A9\u0633")); // عکس
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("tdgl")),
+             std::u16string(u"\u0641\u06CC\u0644\u0645")); // فیلم
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("Hf")),
+             std::u16string(u"\u0622\u0628")); // آب
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("Chgn")),
+             std::u16string(u"\u0698\u0627\u0644\u062F")); // ژالد
+
+    // Persian -> English QWERTY
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("\u062D\u0642\u062E\u062A\u062B\u0632\u0641")),
+             std::u16string(u"project"));
+    QCOMPARE(swapKeyboardLayout(QStringLiteral("\u0633\u063A\u0644\u0644")),
+             std::u16string(u"sygg"));
+    QVERIFY(swapKeyboardLayout(QString()).empty());
+}
+
+void TstNameText::splitKeywordSeparatorsVectors()
+{
+    QCOMPARE(splitKeywordSeparators(QStringLiteral("holiday_2024-final.pdf")),
+             std::u16string(u"holiday 2024 final pdf"));
+    QCOMPARE(splitKeywordSeparators(QStringLiteral("  a__b--c,,d  ")),
+             std::u16string(u"a b c d"));
+    QCOMPARE(splitKeywordSeparators(QStringLiteral("alpha beta")),
+             std::u16string(u"alpha beta"));
+}
+
+void TstNameText::scoreSearchMatchRanking()
+{
+    const std::vector<std::u16string> reportWords = {u"report", u"2026"};
+    const int exactStem = scoreSearchMatch(matchKey(QStringLiteral("Report 2026.pdf")), reportWords);
+    const int prefixMatch = scoreSearchMatch(matchKey(QStringLiteral("Report 2026 Final.pdf")), reportWords);
+    const int boundaryMatch = scoreSearchMatch(matchKey(QStringLiteral("annual_report_2026.pdf")), reportWords);
+    const int midWordMatch = scoreSearchMatch(matchKey(QStringLiteral("000_subreport_202699.tmp")), reportWords);
+    const int oneWordOnly = scoreSearchMatch(matchKey(QStringLiteral("Report.pdf")), reportWords);
+
+    QVERIFY(exactStem > prefixMatch);
+    QVERIFY(prefixMatch > boundaryMatch);
+    QVERIFY(boundaryMatch > midWordMatch);
+    QVERIFY(midWordMatch > oneWordOnly);
+    QVERIFY(oneWordOnly > 0);
+    QCOMPARE(scoreSearchMatch(matchKey(QStringLiteral("unrelated.txt")), reportWords), 0);
+
+    // Words in typed order rank above reversed order.
+    const std::vector<std::u16string> orderWords = {u"summer", u"photo"};
+    const int inOrder = scoreSearchMatch(matchKey(QStringLiteral("summer holiday photo.jpg")), orderWords);
+    const int reversed = scoreSearchMatch(matchKey(QStringLiteral("photo holiday summer.jpg")), orderWords);
+    QVERIFY(inOrder > reversed);
 }
 
 QTEST_APPLESS_MAIN(TstNameText)

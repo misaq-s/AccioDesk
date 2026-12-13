@@ -49,4 +49,16 @@ struct NameRange {
 /// Maps the key range [keyBegin, keyEnd) back to the name (for highlighting search matches).
 NameRange nameRangeForKeyRange(const KeyMap &map, std::size_t keyBegin, std::size_t keyEnd);
 
+/// Swaps between US QWERTY and Persian (ISIRI 9147 / Windows Persian) keyboard layouts.
+/// Direction is inferred from the dominant script in \p text (Persian -> English, else English -> Persian).
+std::u16string swapKeyboardLayout(QStringView text);
+
+/// Replaces common filename separators (_, -, ., /, \, ,) with spaces so glued tokens can match
+/// across different separators.
+std::u16string splitKeywordSeparators(QStringView text);
+
+/// Scores how well a normalized matchKey matches normalized query words (higher = more relevant).
+/// Entries matching more words always score higher than entries matching fewer words.
+int scoreSearchMatch(std::u16string_view key, const std::vector<std::u16string> &words);
+
 } // namespace accio::text
