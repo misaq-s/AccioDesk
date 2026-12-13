@@ -526,6 +526,18 @@
 <context>
     <name>SearchPage</name>
     <message>
+        <source>Closest keyword matches for &quot;%1&quot; (%2)</source>
+        <translation>نزدیک‌ترین تطابق کلیدواژه‌ای برای «%1» (%2)</translation>
+    </message>
+    <message>
+        <source>Closest keyword matches (%1)</source>
+        <translation>نزدیک‌ترین تطابق کلیدواژه‌ای (%1)</translation>
+    </message>
+    <message>
+        <source>Showing results for &quot;%1&quot; (%2)</source>
+        <translation>نمایش نتایج برای «%1» (%2)</translation>
+    </message>
+    <message>
         <source>Back</source>
         <translation>بازگشت</translation>
     </message>
@@ -706,6 +718,10 @@
 </context>
 <context>
     <name>FileBrowserPane</name>
+    <message>
+        <source>Best match</source>
+        <translation>بهترین تطابق</translation>
+    </message>
     <message>
         <source>Files</source>
         <translation>فایل‌ها</translation>
