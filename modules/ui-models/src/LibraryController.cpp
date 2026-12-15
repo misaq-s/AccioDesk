@@ -141,6 +141,7 @@ struct LibraryController::Private {
     {
         for (;;) {
             Job job;
+            bool isStopping = false;
             {
                 std::unique_lock lock(jobMutex);
                 jobCv.wait(lock, [this] { return stopping || !jobQueue.empty(); });
@@ -149,9 +150,11 @@ struct LibraryController::Private {
                 job = std::move(jobQueue.front());
                 jobQueue.pop_front();
                 activeCancel = job.cancel;
+                isStopping = stopping;
             }
+            const bool cancelled = job.cancel && job.cancel->load(std::memory_order_relaxed);
             const bool skipped = (job.kind != Job::Kind::Maintenance)
-                && job.cancel && job.cancel->load(std::memory_order_relaxed);
+                && ((isStopping && cancelled) || (job.kind == Job::Kind::LiveDelta && cancelled));
             if (job.run && !skipped)
                 job.run(*job.cancel);
             {
@@ -519,7 +522,7 @@ struct LibraryController::Private {
              makeWriter = q->m_services.makeWriter, journalSync = q->m_services.journalSync,
              scanner = q->m_services.scanner](const std::atomic<bool> &cancel) {
                 core::CategoryMask touched = 0;
-                {
+                if (!cancel.load(std::memory_order_relaxed)) {
                     std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
                     if (writer) {
                         for (const CatchUpTarget &t : targets) {
@@ -828,6 +831,17 @@ void LibraryController::startScan()
         d->coalesceTimer->stop();
     if (d->retryTimer)
         d->retryTimer->stop();
+    {
+        std::lock_guard lock(d->jobMutex);
+        if (d->activeCancel)
+            d->activeCancel->store(true, std::memory_order_release);
+        for (Private::Job &j : d->jobQueue) {
+            if ((j.kind == Private::Job::Kind::CatchUp || j.kind == Private::Job::Kind::LiveDelta)
+                && j.cancel) {
+                j.cancel->store(true, std::memory_order_release);
+            }
+        }
+    }
     emit stateChanged();
     emit progressChanged();
 
@@ -838,7 +852,7 @@ void LibraryController::startScan()
          roots = std::move(roots)](const std::atomic<bool> &cancel) {
             qint64 unreadable = 0;
             QStringList unreadablePaths;
-            {
+            if (!cancel.load(std::memory_order_relaxed)) {
                 std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
                 if (writer) {
                     writer->beginScan();

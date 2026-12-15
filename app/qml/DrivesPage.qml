@@ -176,9 +176,26 @@ Item {
 
             AText {
                 Layout.fillWidth: true
+                visible: !LibraryController.scanning
                 text: qsTr("Changes take effect at the next scan.")
                 color: Theme.color.textMuted
                 wrapMode: Text.Wrap
+            }
+            StatusPill {
+                visible: LibraryController.scanning
+                clickable: false
+                glyph: Theme.icon.arrowsClockwise
+                text: qsTr("Looking for files… %1 found").arg(LibraryController.foundFilesText)
+            }
+            Item {
+                Layout.fillWidth: true
+                visible: LibraryController.scanning
+            }
+            ActionButton {
+                visible: LibraryController.scanning
+                kind: "secondary"
+                text: qsTr("Stop")
+                onClicked: LibraryController.cancelScan()
             }
             ActionButton {
                 text: qsTr("Scan again")

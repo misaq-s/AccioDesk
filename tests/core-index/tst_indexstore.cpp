@@ -1961,15 +1961,13 @@ void TstIndexStore::scanSessionBuildsIndexesOnce()
     QCOMPARE(volumes[0].scanComplete, true);
     QCOMPARE(volumes[2].scanComplete, false);
 
-    // A view that was opened while the indexes existed stays visible during a later scan when
-    // kBulkLoadEveryScan is false (F-030), or returns nothing when kBulkLoadEveryScan is true.
+    // Explicit full scan sessions (beginScan..endScan) use bulk-load mode on rescans too,
+    // dropping and rebuilding the indexes once instead of slow row-by-row FTS5 deletes.
     writer->beginScan();
     const auto again = writer->beginVolume({u"D:\\", u"A", 1});
     QCOMPARE(again, a);
-    if (index::detail::kBulkLoadEveryScan)
-        QVERIFY(view->rows(0, 10).empty());
-    else
-        QCOMPARE(view->rows(0, 10).size(), std::size_t(10));
+    QCOMPARE(metaValue(file, QStringLiteral("list_indexes")), QStringLiteral("0"));
+    QVERIFY(view->rows(0, 10).empty());
     QVERIFY(writer->appendBatch(again, named(QStringLiteral("first"), 5)));
     QVERIFY(writer->finishVolume(again));
     QVERIFY(writer->endScan());
@@ -2089,12 +2087,12 @@ void TstIndexStore::backgroundPass()
     QCOMPARE(recent->rowCount(), expectedCount);
     QCOMPARE(allRows(*recent).size(), static_cast<std::size_t>(expectedCount));
 
-    // During a later scan when the library already has entries, lists stay visible when
-    // kBulkLoadEveryScan is false (F-030).
+    // During a non-session single-volume rescan (background catch-up without beginScan()) when
+    // the library already has entries, lists stay visible when kBulkLoadEveryScan is false (F-030).
     auto writer = IndexStore::open(file);
     QVERIFY(writer);
-    writer->beginScan();
-    QVERIFY(writer->beginVolume(volume(QStringLiteral("E:\\"), 2)) != 0);
+    const auto v2 = writer->beginVolume(volume(QStringLiteral("E:\\"), 2));
+    QVERIFY(v2 != 0);
     auto during = reader->openView({Category::Image});
     QVERIFY(during);
     if (index::detail::kBulkLoadEveryScan) {
@@ -2105,7 +2103,7 @@ void TstIndexStore::backgroundPass()
         QCOMPARE(during->rowCount(), qint64(4000));
         QCOMPARE(during->rows(0, 10).size(), std::size_t(10));
     }
-    QVERIFY(writer->endScan());
+    QVERIFY(writer->finishVolume(v2));
 }
 
 void TstIndexStore::backgroundPassCancelsFast()

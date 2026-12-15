@@ -13,9 +13,9 @@ namespace accio::index::detail {
 /// until finishVolume). false: lists are visible all the time, but the first scan is much slower.
 inline constexpr bool kBulkLoadFirstScan = true;
 
-/// true: every scan drops the indexes, also when other volumes are indexed (their lists are empty
-/// during the scan and the library may be big). false: later scans keep the indexes so existing
-/// views stay visible during background catch-up rescans (F-030).
+/// true: non-session rescans also drop the indexes (their lists are empty during the scan and the
+/// library may be big). false: background catch-up rescans keep the indexes so existing views stay
+/// visible (F-030), while full scan sessions (beginScan..endScan) still use bulk-load mode.
 inline constexpr bool kBulkLoadEveryScan = false;
 
 /// Page size of a NEW database file (existing files keep theirs). Bigger pages hold more of the long

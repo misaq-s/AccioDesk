@@ -912,6 +912,8 @@ public:
     std::atomic<int> mtimeCalls{0};
     std::atomic<int> resolveCalls{0};
     std::atomic<int> delayMs{0};
+    std::atomic<bool> catchUpOpen{true};
+    std::atomic<bool> catchUpSawCancel{false};
 
     std::optional<core::VolumeJournalAnchor> queryAnchor(const std::filesystem::path &root) override
     {
@@ -928,8 +930,14 @@ public:
                                          const std::atomic<bool> &cancel) override
     {
         ++catchUpCalls;
+        while (!catchUpOpen.load() && !cancel.load())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (delayMs.load() > 0 && !cancel.load())
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs.load()));
+        if (cancel.load()) {
+            catchUpSawCancel = true;
+            return {core::CatchUpStatus::Cancelled, {}};
+        }
         const auto it = catchUpResults.find(volume);
         return it == catchUpResults.end() ? core::CatchUpResult{core::CatchUpStatus::UpToDate, {}}
                                           : it->second;

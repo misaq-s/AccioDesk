@@ -147,6 +147,8 @@ private slots:
     void updatingFlagAppearsAfterOneSecond();
     void liveEventsCoalesceAndMutateLibrary();
     void overflowTriggersCatchUpAndSelfDeleteSuppressed();
+    void startScanCancelsRunningCatchUp();
+    void cancelQueuedFullScanExitsScanningState();
 };
 
 void TstLibraryController::initTestCase()
@@ -1165,6 +1167,57 @@ void TstLibraryController::overflowTriggersCatchUpAndSelfDeleteSuppressed()
     c.changeSink().onEvents(evs);
     QTest::qWait(350);
     QCOMPARE(sync.resolveCalls.load(), 0);
+}
+
+void TstLibraryController::startScanCancelsRunningCatchUp()
+{
+    using namespace test::rec;
+    Env env;
+    const auto v1 = env.lib.seed(volume(u"D:\\", 1), {root(u"D:\\")});
+    env.lib.setVolumeJournal(v1, {100ULL, 500LL});
+
+    test::FakeJournalSync sync;
+    sync.catchUpOpen = false;
+
+    auto s = env.services();
+    s.journalSync = &sync;
+    LibraryController c(s, env.prefs);
+
+    c.startStartupCatchUp();
+    QTRY_COMPARE(sync.catchUpCalls.load(), 1);
+
+    // Starting a full scan cancels the running CatchUp so the rescan starts immediately.
+    c.startScan();
+    QVERIFY(c.scanning());
+    QTRY_VERIFY(!c.scanning());
+    QVERIFY(sync.catchUpSawCancel.load());
+    QCOMPARE(c.updating(), false);
+    QCOMPARE(c.counts().totalFiles(), qint64(7));
+}
+
+void TstLibraryController::cancelQueuedFullScanExitsScanningState()
+{
+    using namespace test::rec;
+    Env env;
+    const auto v1 = env.lib.seed(volume(u"D:\\", 1), {root(u"D:\\")});
+    env.lib.setVolumeJournal(v1, {100ULL, 500LL});
+
+    test::FakeJournalSync sync;
+    sync.catchUpOpen = false;
+
+    auto s = env.services();
+    s.journalSync = &sync;
+    LibraryController c(s, env.prefs);
+
+    c.startStartupCatchUp();
+    QTRY_COMPARE(sync.catchUpCalls.load(), 1);
+
+    // Queue a FullScan, then immediately cancel it while still queued behind CatchUp.
+    c.startScan();
+    QVERIFY(c.scanning());
+    c.cancelScan();
+    QTRY_VERIFY(!c.scanning());
+    QCOMPARE(env.scanner.scanCalls.load(), 0);
 }
 
 QTEST_GUILESS_MAIN(TstLibraryController)

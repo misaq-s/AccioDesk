@@ -339,9 +339,10 @@ core::VolumeId IndexStore::beginVolume(const core::VolumeInfo &info)
             id = d->findVolume.value(0).toLongLong();
         d->findVolume.finish();
 
-        // Bulk-load mode (see ScanTuning.h): drop the indexes only when the library is empty
-        // (or when kBulkLoadEveryScan is true), so background rescans keep existing lists visible.
-        bool dropNow = detail::kBulkLoadEveryScan;
+        // Bulk-load mode (see ScanTuning.h): drop the indexes for full scan sessions
+        // (beginScan .. endScan) or when the library is empty (or kBulkLoadEveryScan is true),
+        // while keeping existing lists visible during single-volume background catch-up rescans.
+        bool dropNow = detail::kBulkLoadEveryScan || d->inSession;
         if (detail::kBulkLoadFirstScan && !dropNow) {
             QSqlQuery e(db);
             ok = e.exec(QStringLiteral("SELECT 1 FROM entries LIMIT 1"));

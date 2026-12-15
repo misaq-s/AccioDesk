@@ -669,6 +669,14 @@
         <translation>تغییرات در پویش بعدی اعمال می‌شوند.</translation>
     </message>
     <message>
+        <source>Looking for files… %1 found</source>
+        <translation>در حال جستجوی فایل‌ها… %1 فایل پیدا شد</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>توقف</translation>
+    </message>
+    <message>
         <source>Scan again</source>
         <translation>پویش دوباره</translation>
     </message>
