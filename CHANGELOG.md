@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Folders in search results (`C9`):** Added `SearchSpec::includeFolders` so non-root folders appear alongside files in search results, added a **Folders** filter chip with match counts on the Search page, folder icons and folder-aware **PeekInspector** metadata and actions (**Open folder** / **Show in parent folder**), and updated Persian translations.
 - **Smart keyword search & relevance sorting:** Added **Best match** relevance ranking as the default sort mode on the Search page, plus automatic fallback search when exact matching returns no results: filename separator splitting (`_`, `-`, `.`), Persian/English keyboard layout swap (for example `sghl` ↔ `سلام`), and relaxed multi-word partial keyword matching ranked by matched keyword count.
 - **In-app About & open-source licenses screen:** Added bundled offline license documents (`LICENSE`, `NOTICE`, and bundled font licenses) with a scrollable modal viewer in Settings and complete Persian translations.
+
+### Fixed
+
+- **Fast full rescans & cancellation safety:** Enabled bulk-load mode during explicit `beginScan()`/`endScan()` full scan sessions so **Scan again** runs as fast as the initial scan instead of deleting FTS5 rows one by one, cancelled active or queued catch-up/delta jobs when starting a manual scan, prevented cancelled queued scans from leaving the controller stuck in `Scanning`, and added live progress and a **Stop** button on the Drives page.
 
 ## [0.1.1-alpha] - 2026-12-08
 
