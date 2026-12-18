@@ -6,22 +6,11 @@
 namespace accio::ui {
 namespace {
 
-constexpr std::size_t kRecentRow = 6;
-
-/// Files changed in the last 30 days: the row count of the Recent view (the kept counts cannot
-/// tell). 0 without a reader.
-qint64 recentCount(LibraryController &controller)
-{
-    if (!controller.reader())
-        return 0;
-    const auto view = controller.reader()->openView(detail::viewSpecForKey(
-        QStringLiteral("recent"), core::SortOrder::NewestFirst, controller.nowMs()));
-    return view ? qint64(view->rowCount()) : 0;
-}
+constexpr std::size_t kFolderRow = 6;
 
 qint64 bytesForKey(const core::LibraryCounts &counts, const QString &key)
 {
-    if (detail::isRecentKey(key))
+    if (detail::isRecentKey(key) || key == QLatin1String("folder"))
         return 0;
     if (const auto category = detail::categoryForKey(key))
         return counts.bytes[std::size_t(*category)];
@@ -47,7 +36,6 @@ LibraryHomeModel::LibraryHomeModel(QObject *parent)
         m_counts[std::size_t(i)] = detail::countForKey(counts, key);
         m_bytes[std::size_t(i)] = bytesForKey(counts, key);
     }
-    m_counts[kRecentRow] = recentCount(*m_controller);
     m_scanning = m_controller->scanning();
 
     connect(m_controller, &LibraryController::countsChanged, this,
@@ -80,7 +68,7 @@ QVariant LibraryHomeModel::data(const QModelIndex &index, int role) const
     case LookingRole:
         return m_scanning && count == 0;
     case BytesTextRole:
-        if (row == kRecentRow)
+        if (row == kFolderRow)
             return QString();
         return m_controller ? locale::formatSize(m_bytes[row], m_controller->language())
                             : QString::number(m_bytes[row]);
@@ -105,11 +93,7 @@ void LibraryHomeModel::onCountsChanged()
     for (int i = 0; i < kTileCount; ++i) {
         const auto row = std::size_t(i);
         const QString key = QString::fromLatin1(detail::kViewKeys[row]);
-        qint64 fresh = m_counts[row];
-        if (row != kRecentRow)
-            fresh = detail::countForKey(counts, key);
-        else if (!m_controller->scanning())
-            fresh = recentCount(*m_controller); // not during a scan: it keeps its last value
+        const qint64 fresh = detail::countForKey(counts, key);
         const qint64 freshBytes = bytesForKey(counts, key);
         const bool countDiff = fresh != m_counts[row];
         const bool bytesDiff = freshBytes != m_bytes[row];

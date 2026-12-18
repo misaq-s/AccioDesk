@@ -351,6 +351,8 @@ QVariant FileListModel::data(const QModelIndex &index, int role) const
     case EntryIdRole:
         return qint64(row->id);
     case SizeTextRole:
+        if (row->category == core::Category::Folder)
+            return QString();
         return locale::formatSize(row->size, m_controller->language());
     case DateTextRole:
         return locale::formatDateTime(row->mtimeMs, m_controller->language(),
@@ -358,7 +360,7 @@ QVariant FileListModel::data(const QModelIndex &index, int role) const
     case CategoryKeyRole:
         return QString::fromLatin1(core::categoryId(row->category));
     case ProgramRole:
-        return classify::isProgramFileName(row->name);
+        return row->category != core::Category::Folder && classify::isProgramFileName(row->name);
     case OnlineOnlyRole:
         return (row->flags & core::EntryFlags::OnlineOnly) != 0;
     case ThumbKeyRole:

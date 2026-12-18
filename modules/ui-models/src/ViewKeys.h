@@ -15,7 +15,7 @@ namespace accio::ui::detail {
 
 /// The eight keys in tile order.
 inline constexpr std::array<std::string_view, 8> kViewKeys = {
-    "all", "image", "video", "audio", "document", "archive", "recent", "other"};
+    "all", "image", "video", "audio", "document", "archive", "folder", "other"};
 
 /// The Recent view shows files changed in this many days (F-027).
 inline constexpr int kRecentDays = 30;
@@ -24,7 +24,7 @@ inline constexpr std::int64_t kRecentWindowMs = std::int64_t(kRecentDays) * 24 *
 /// Category of a key; nullopt for "all", "recent" and for unknown keys.
 inline std::optional<core::Category> categoryForKey(const QString &key)
 {
-    for (int c = 1; c < core::kCategoryCount; ++c) {
+    for (int c = 0; c < core::kCategoryCount; ++c) {
         const auto category = static_cast<core::Category>(c);
         if (key == QLatin1String(core::categoryId(category)))
             return category;

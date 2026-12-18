@@ -264,8 +264,8 @@
         <translation>همه فایل‌ها</translation>
     </message>
     <message>
-        <source>Folder</source>
-        <translation>فولدر</translation>
+        <source>Folders</source>
+        <translation>فولدرها</translation>
     </message>
     <message>
         <source>Photos</source>
@@ -361,6 +361,10 @@
     <message>
         <source>%1, %2 files</source>
         <translation>%1، %2 فایل</translation>
+    </message>
+    <message>
+        <source>%1, %2 folders</source>
+        <translation>%1، %2 فولدر</translation>
     </message>
     <message>
         <source>This file is on drive %1, which is not connected. Connect the drive to open the file.</source>
@@ -473,8 +477,16 @@
         <translation>%1 فایل</translation>
     </message>
     <message>
+        <source>%1 folders</source>
+        <translation>%1 فولدر</translation>
+    </message>
+    <message>
         <source>No files here yet.</source>
         <translation>هنوز فایلی اینجا نیست.</translation>
+    </message>
+    <message>
+        <source>No folders here yet.</source>
+        <translation>هنوز فولدری اینجا نیست.</translation>
     </message>
     <message>
         <source>AccioDesk is still looking for files.</source>

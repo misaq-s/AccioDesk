@@ -108,7 +108,9 @@ Item {
             showFocus: grid.activeFocus && cell.GridView.isCurrentItem
             Accessible.name: cell.looking
                              ? qsTr("%1, looking for files").arg(title)
-                             : qsTr("%1, %2 files").arg(title).arg(cell.countText)
+                             : (cell.key === "folder"
+                                ? qsTr("%1, %2 folders").arg(title).arg(cell.countText)
+                                : qsTr("%1, %2 files").arg(title).arg(cell.countText))
             onClicked: {
                 grid.currentIndex = cell.index
                 grid.forceActiveFocus()

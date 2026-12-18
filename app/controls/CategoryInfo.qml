@@ -5,7 +5,7 @@ QtObject {
     function title(key: string): string {
         switch (key) {
         case "all": return qsTr("All files")
-        case "folder": return qsTr("Folder")
+        case "folder": return qsTr("Folders")
         case "image": return qsTr("Photos")
         case "video": return qsTr("Videos")
         case "audio": return qsTr("Music")

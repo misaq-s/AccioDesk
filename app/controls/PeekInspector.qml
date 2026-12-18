@@ -195,7 +195,8 @@ Item {
 
                     AText {
                         Layout.fillWidth: true
-                        text: panel.program ? qsTr("Program") : catInfo.title(panel.categoryKey)
+                        text: panel.isFolder ? qsTr("Folder")
+                              : (panel.program ? qsTr("Program") : catInfo.title(panel.categoryKey))
                         role: Theme.caption
                         color: Theme.color.textSecondary
                     }

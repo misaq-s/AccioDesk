@@ -130,7 +130,9 @@ Item {
             }
             AText {
                 Layout.fillWidth: true
-                text: qsTr("%1 files").arg(files.countText)
+                text: page.viewKey === "folder"
+                      ? qsTr("%1 folders").arg(files.countText)
+                      : qsTr("%1 files").arg(files.countText)
                 color: Theme.color.textMuted
                 Layout.alignment: Qt.AlignBaseline
             }
@@ -156,7 +158,7 @@ Item {
             currentFolderPath: browser.currentEntryId > 0
                                ? LibraryController.entryFolder(browser.currentEntryId)
                                : ""
-            emptyTitle: qsTr("No files here yet.")
+            emptyTitle: page.viewKey === "folder" ? qsTr("No folders here yet.") : qsTr("No files here yet.")
             emptySubtitle: (LibraryController.scanning || LibraryController.state === LibraryController.Empty)
                            ? (LibraryController.scanning
                               ? qsTr("AccioDesk is still looking for files.")

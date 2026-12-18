@@ -116,6 +116,7 @@ private slots:
     void driveConnectedAndLabelRoles();
     void dateSectionClassifiesRelativeToNow();
     void libraryMutatedRefreshesMatchingCategoryOnly();
+    void folderViewShowsFoldersWithoutSizeOrProgram();
 };
 
 void TstFileListModel::initTestCase()
@@ -410,7 +411,7 @@ void TstFileListModel::unknownKeyBehavesAsEmpty()
     QCOMPARE(model.rowCount(), 3);
     QSignalSpy keySpy(&model, &FileListModel::viewKeyChanged);
 
-    model.setViewKey(QStringLiteral("folder"));
+    model.setViewKey(QStringLiteral("bogus"));
     QCOMPARE(model.viewKey(), QString());
     QCOMPARE(model.rowCount(), 0);
     QCOMPARE(keySpy.count(), 1);
@@ -827,6 +828,38 @@ void TstFileListModel::libraryMutatedRefreshesMatchingCategoryOnly()
 
     QCOMPARE(changedSpy.count(), 1);
     QCOMPARE(nameAt(model, 0), QStringLiteral("renamed.jpg"));
+}
+
+void TstFileListModel::folderViewShowsFoldersWithoutSizeOrProgram()
+{
+    using namespace test::rec;
+    Env env;
+    const auto v1 = env.lib.seed(volume(u"D:\\", 1),
+                                 {root(u"D:\\"),
+                                  folder(u"Projects", 2),
+                                  folder(u"setup.exe", 3),
+                                  file(u"photo.jpg", 4, Category::Image, 100)});
+    auto c = env.controller();
+    InstanceGuard guard(c.get());
+    FileListModel model;
+    QAbstractItemModelTester tester(&model);
+    model.setViewKey(QStringLiteral("folder"));
+
+    QCOMPARE(model.rowCount(), 3); // root + 2 folders
+    for (int i = 0; i < model.rowCount(); ++i) {
+        QCOMPARE(model.data(model.index(i, 0), FileListModel::CategoryKeyRole).toString(),
+                 QStringLiteral("folder"));
+        QCOMPARE(model.data(model.index(i, 0), FileListModel::SizeTextRole).toString(), QString());
+        QCOMPARE(model.data(model.index(i, 0), FileListModel::ProgramRole).toBool(), false);
+    }
+
+    // Folder mutation reloads the folder view.
+    core::IndexDelta d;
+    d.volume = v1;
+    d.upserts.push_back(folder(u"Work", 5));
+    QVERIFY(env.lib.applyDelta(d).ok);
+    emit c->libraryMutated(quint32{1} << int(Category::Folder));
+    QTRY_COMPARE(model.rowCount(), 4);
 }
 
 QTEST_GUILESS_MAIN(TstFileListModel)

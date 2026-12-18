@@ -85,11 +85,11 @@ private slots:
     void initTestCase();
 
     void eightRowsInOrder();
-    void recentCountUsesTheClock();
-    void recentCountIsNotRecomputedDuringAScan();
-    void recentWithoutReaderIsZero();
+    void folderCountAndLanguage();
+    void folderCountUpdatesLiveDuringScan();
+    void folderWithoutReaderIsZero();
     void countsAndTextsInBothLanguages();
-    void bytesTextForAllCategoriesAndRecent();
+    void bytesTextForAllCategoriesAndFolders();
     void lookingOnlyWhileScanningWithZeroCount();
     void dataChangedOnlyForChangedRows();
     void languageChangeUpdatesTextOnly();
@@ -115,8 +115,8 @@ void TstLibraryHomeModel::eightRowsInOrder()
 
     QCOMPARE(LibraryHomeModel::kTileCount, 8);
     QCOMPARE(model.rowCount(), 8);
-    const QStringList keys{"all",     "image",   "video",  "audio",
-                           "document", "archive", "recent", "other"};
+    const QStringList keys{"all",      "image",   "video",  "audio",
+                           "document", "archive", "folder", "other"};
     for (int i = 0; i < keys.size(); ++i)
         QCOMPARE(text(model, i, LibraryHomeModel::KeyRole), keys[i]);
 
@@ -129,58 +129,51 @@ void TstLibraryHomeModel::eightRowsInOrder()
     QVERIFY(!model.data(model.index(8, 0), LibraryHomeModel::KeyRole).isValid());
 }
 
-void TstLibraryHomeModel::recentCountUsesTheClock()
+void TstLibraryHomeModel::folderCountAndLanguage()
 {
     using namespace test::rec;
     using core::Category;
-    constexpr qint64 thirtyDays = 30LL * 24 * 3600 * 1000;
     Env env;
-    const qint64 now = env.clockMs;
     env.lib.seed(volume(u"D:\\", 1),
-                 {root(u"D:\\"), file(u"edge.jpg", 2, Category::Image, 1, now - thirtyDays),
-                  file(u"old.jpg", 3, Category::Image, 1, now - thirtyDays - 1),
-                  file(u"new.mp4", 4, Category::Video, 1, now),
-                  file(u"never.txt", 5, Category::Document, 1, 0), folder(u"Dir", 6)});
+                 {root(u"D:\\"), file(u"a.jpg", 2, Category::Image, 1),
+                  folder(u"Photos", 3), folder(u"Work", 4)});
     auto c = env.controller();
     InstanceGuard guard(c.get());
     LibraryHomeModel model;
     QAbstractItemModelTester tester(&model);
 
-    // edge (exactly 30 days) and new count; old, the epoch file and the folder do not.
-    QCOMPARE(model.data(model.index(6, 0), LibraryHomeModel::CountRole).toLongLong(), 2);
-    QCOMPARE(text(model, 6, LibraryHomeModel::CountTextRole), QStringLiteral("2"));
-    QCOMPARE(model.data(model.index(0, 0), LibraryHomeModel::CountRole).toLongLong(), 4);
+    // 1 root + 2 folders = 3 folder entries; "all" has only the 1 file.
+    QCOMPARE(model.data(model.index(6, 0), LibraryHomeModel::CountRole).toLongLong(), 3);
+    QCOMPARE(text(model, 6, LibraryHomeModel::CountTextRole), QStringLiteral("3"));
+    QCOMPARE(model.data(model.index(0, 0), LibraryHomeModel::CountRole).toLongLong(), 1);
     QVERIFY(!model.data(model.index(6, 0), LibraryHomeModel::LookingRole).toBool());
 
-    // One day later the edge file falls out; a countsChanged without a scan reads it again.
     QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
-    env.clockMs = now + 24 * 3600 * 1000;
+    env.lib.seed(volume(u"E:\\", 2), {root(u"E:\\"), folder(u"Backups", 2)});
     c->refreshLibrary();
-    QCOMPARE(model.data(model.index(6, 0), LibraryHomeModel::CountRole).toLongLong(), 1);
+    QCOMPARE(model.data(model.index(6, 0), LibraryHomeModel::CountRole).toLongLong(), 5);
     QCOMPARE(changed.count(), 1);
     QCOMPARE(changed.at(0).at(0).value<QModelIndex>().row(), 6);
 
     env.prefs.setLanguage(QStringLiteral("fa"));
-    QCOMPARE(text(model, 6, LibraryHomeModel::CountTextRole), QStringLiteral("\u06F1"));
+    QCOMPARE(text(model, 6, LibraryHomeModel::CountTextRole), QStringLiteral("\u06F5"));
 }
 
-void TstLibraryHomeModel::recentCountIsNotRecomputedDuringAScan()
+void TstLibraryHomeModel::folderCountUpdatesLiveDuringScan()
 {
     using namespace test::rec;
     using core::Category;
     Env env;
-    const qint64 now = env.clockMs;
-    env.scanner.batches = {{root(u"D:\\"), file(u"a.jpg", 2, Category::Image, 1, now),
-                            file(u"b.mp4", 3, Category::Video, 1, now)},
-                           {file(u"c.mp3", 4, Category::Audio, 1, now)}};
+    env.scanner.batches = {{root(u"D:\\"), file(u"a.jpg", 2, Category::Image, 1),
+                            folder(u"Dir1", 3)},
+                           {folder(u"Dir2", 4), file(u"c.mp3", 5, Category::Audio, 1)}};
     env.scanner.allowedBatches = 1;
     auto c = env.controller();
     InstanceGuard guard(c.get());
     LibraryHomeModel model;
     QAbstractItemModelTester tester(&model);
-    QCOMPARE(env.lib.openViewCalls.load(), 1); // read once when the model was created
 
-    auto recent = [&] {
+    auto folders = [&] {
         return model.data(model.index(6, 0), LibraryHomeModel::CountRole).toLongLong();
     };
     auto looking = [&] {
@@ -188,20 +181,18 @@ void TstLibraryHomeModel::recentCountIsNotRecomputedDuringAScan()
     };
     QSignalSpy counts(c.get(), &LibraryController::countsChanged);
     c->startScan();
-    QTRY_VERIFY(counts.count() >= 1); // batch 1 is stored: "all" has 2 files
-    QCOMPARE(model.data(model.index(0, 0), LibraryHomeModel::CountRole).toLongLong(), 2);
-    QCOMPARE(recent(), 0); // keeps its last value during the scan
-    QVERIFY(looking());
-    QCOMPARE(env.lib.openViewCalls.load(), 1);
+    QTRY_VERIFY(counts.count() >= 1); // batch 1 is stored: root + Dir1 = 2 folders
+    QCOMPARE(model.data(model.index(0, 0), LibraryHomeModel::CountRole).toLongLong(), 1);
+    QCOMPARE(folders(), 2);
+    QVERIFY(!looking());
 
     env.scanner.allowedBatches = INT_MAX;
     QTRY_VERIFY(c->state() == LibraryController::State::Ready);
-    QCOMPARE(recent(), 3);
+    QCOMPARE(folders(), 3);
     QVERIFY(!looking());
-    QCOMPARE(env.lib.openViewCalls.load(), 2); // once, on the final countsChanged
 }
 
-void TstLibraryHomeModel::recentWithoutReaderIsZero()
+void TstLibraryHomeModel::folderWithoutReaderIsZero()
 {
     Env env;
     LibraryController::Services none;
@@ -249,7 +240,7 @@ void TstLibraryHomeModel::countsAndTextsInBothLanguages()
     QCOMPARE(text(model, 3, LibraryHomeModel::CountTextRole), QStringLiteral("\u06F0"));
 }
 
-void TstLibraryHomeModel::bytesTextForAllCategoriesAndRecent()
+void TstLibraryHomeModel::bytesTextForAllCategoriesAndFolders()
 {
     using namespace test::rec;
     using core::Category;
@@ -310,14 +301,14 @@ void TstLibraryHomeModel::lookingOnlyWhileScanningWithZeroCount()
     c->startScan();
     QVERIFY(looking(0));
     QVERIFY(looking(3));
-    QTRY_VERIFY(counts.count() >= 1); // batch 1 is visible: all, image and video have entries
+    QTRY_VERIFY(counts.count() >= 1); // batch 1 is visible: all, image, video and folder (root) have entries
     QVERIFY(!looking(0));
     QVERIFY(!looking(1));
     QVERIFY(!looking(2));
     QVERIFY(looking(3));
     QVERIFY(looking(4));
     QVERIFY(looking(5));
-    QVERIFY(looking(6)); // recent: no recent file in the data
+    QVERIFY(!looking(6));
     QVERIFY(looking(7));
 
     env.scanner.allowedBatches = INT_MAX;
@@ -358,21 +349,21 @@ void TstLibraryHomeModel::dataChangedOnlyForChangedRows()
             ++scanningLookingEvents;
         }
     }
-    QCOMPARE(countRows, (QSet<int>{0, 1, 2}));
+    QCOMPARE(countRows, (QSet<int>{0, 1, 2, 6}));
     QCOMPARE(scanningLookingEvents, 1); // the state changed to scanning once
 
     changed.clear();
     env.scanner.allowedBatches = INT_MAX;
     QTRY_VERIFY(c->state() == LibraryController::State::Ready);
 
-    // Later: audio, document, archive, other appear; all and image grow; video stays at 1.
+    // Later: audio, document, archive, other appear; all and image grow; video and folder stay at 1.
     QSet<int> laterRows;
     for (const QList<QVariant> &args : changed) {
         const QList<int> roles = args.at(2).value<QList<int>>();
         if (roles.contains(LibraryHomeModel::CountRole))
             laterRows.insert(args.at(0).value<QModelIndex>().row());
     }
-    QCOMPARE(laterRows, (QSet<int>{0, 1, 3, 4, 5, 7})); // recent (row 6) stays 0
+    QCOMPARE(laterRows, (QSet<int>{0, 1, 3, 4, 5, 7}));
     QCOMPARE(reset.count(), 0);
 }
 
