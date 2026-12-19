@@ -1165,7 +1165,7 @@ void TstSearchModel::foldersInSearchResults()
     }
     QVERIFY(folderRow >= 0 && fileRow >= 0);
     QCOMPARE(model.data(model.index(folderRow, 0), SearchModel::ProgramRole).toBool(), false);
-    QCOMPARE(model.data(model.index(folderRow, 0), SearchModel::SizeTextRole).toString(), QString());
+    QCOMPARE(model.data(model.index(folderRow, 0), SearchModel::SizeTextRole).toString(), QStringLiteral("0\u00A0B"));
     QCOMPARE(model.data(model.index(fileRow, 0), SearchModel::ProgramRole).toBool(), true);
     QCOMPARE(model.data(model.index(fileRow, 0), SearchModel::SizeTextRole).toString(), QStringLiteral("2.0\u00A0KiB"));
 

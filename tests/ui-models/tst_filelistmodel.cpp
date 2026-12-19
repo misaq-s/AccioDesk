@@ -836,7 +836,7 @@ void TstFileListModel::folderViewShowsFoldersWithoutSizeOrProgram()
     Env env;
     const auto v1 = env.lib.seed(volume(u"D:\\", 1),
                                  {root(u"D:\\"),
-                                  folder(u"Projects", 2),
+                                  file(u"Projects", 2, Category::Folder, 1536, 0, 0, 1),
                                   folder(u"setup.exe", 3),
                                   file(u"photo.jpg", 4, Category::Image, 100)});
     auto c = env.controller();
@@ -847,9 +847,13 @@ void TstFileListModel::folderViewShowsFoldersWithoutSizeOrProgram()
 
     QCOMPARE(model.rowCount(), 3); // root + 2 folders
     for (int i = 0; i < model.rowCount(); ++i) {
+        const QString name = nameAt(model, i);
         QCOMPARE(model.data(model.index(i, 0), FileListModel::CategoryKeyRole).toString(),
                  QStringLiteral("folder"));
-        QCOMPARE(model.data(model.index(i, 0), FileListModel::SizeTextRole).toString(), QString());
+        const QString expectedSize = (name == QLatin1String("Projects"))
+            ? QStringLiteral("1.5\u00A0KiB")
+            : QStringLiteral("0\u00A0B");
+        QCOMPARE(model.data(model.index(i, 0), FileListModel::SizeTextRole).toString(), expectedSize);
         QCOMPARE(model.data(model.index(i, 0), FileListModel::ProgramRole).toBool(), false);
     }
 

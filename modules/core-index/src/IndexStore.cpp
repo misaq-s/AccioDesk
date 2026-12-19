@@ -13,8 +13,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace accio::index {
@@ -57,6 +59,9 @@ constexpr const char16_t *kSchemaSql[] = {
     u"CREATE TABLE counts(vol INTEGER NOT NULL, cat INTEGER NOT NULL, n INTEGER NOT NULL, "
     u"bytes INTEGER NOT NULL, PRIMARY KEY(vol, cat)) WITHOUT ROWID",
 };
+
+constexpr int kMaxPathSteps = 512;
+constexpr int kFolderSizesVersion = 1;
 
 enum class Probe { Good, Corrupt, WrongVersion };
 
@@ -117,9 +122,10 @@ bool createSchema(Connection &c)
     if (ok) {
         QSqlQuery q(c.db());
         ok = q.prepare(QStringLiteral("INSERT INTO meta(key, value) VALUES(?, ?)"));
-        const std::array<std::pair<QString, int>, 3> rows{{{QStringLiteral("schema_version"), kSchemaVersion},
+        const std::array<std::pair<QString, int>, 4> rows{{{QStringLiteral("schema_version"), kSchemaVersion},
                                                            {QStringLiteral("key_version"), text::kKeyVersion},
-                                                           {QStringLiteral("list_indexes"), 1}}};
+                                                           {QStringLiteral("list_indexes"), 1},
+                                                           {QStringLiteral("folder_sizes_version"), kFolderSizesVersion}}};
         for (const auto &row : rows) {
             if (!ok)
                 break;
@@ -152,6 +158,221 @@ bool listIndexesFlag(Connection &c)
     if (!q.exec(QStringLiteral("SELECT value FROM meta WHERE key = 'list_indexes'")) || !q.next())
         return true;
     return q.value(0).toString() != QLatin1String("0");
+}
+
+int folderSizesVersion(Connection &c)
+{
+    QSqlQuery q(c.db());
+    if (!q.exec(QStringLiteral("SELECT value FROM meta WHERE key = 'folder_sizes_version'")) || !q.next())
+        return 0;
+    return q.value(0).toString().toInt();
+}
+
+bool setFolderSizesVersion(Connection &c, int version)
+{
+    QSqlQuery q(c.db());
+    if (!q.prepare(QStringLiteral("INSERT INTO meta(key, value) VALUES('folder_sizes_version', ?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value")))
+        return false;
+    q.addBindValue(QString::number(version));
+    return q.exec();
+}
+
+/// Recomputes recursive logical file sizes for every folder of \p volume using a bottom-up
+/// Kahn topological pass in C++ (non-recursive, cycle-safe, O(N)).
+bool recomputeVolumeFolderSizes(Connection &c, core::VolumeId volume)
+{
+    QSqlDatabase &db = c.db();
+    if (!db.transaction())
+        return false;
+
+    struct FolderNode {
+        qlonglong id = 0;
+        QByteArray parentFid;
+        qlonglong oldSize = 0;
+        qlonglong bytes = 0;
+        int parentIdx = -1;
+        int inDegree = 0;
+        bool isRoot = false;
+    };
+
+    const int vol = static_cast<int>(volume);
+    std::vector<FolderNode> nodes;
+    std::unordered_map<std::string, int> byFid;
+
+    {
+        QSqlQuery q(db);
+        q.setForwardOnly(true);
+        if (!q.prepare(QStringLiteral("SELECT id, fid, parent_fid, flags, size FROM entries WHERE vol = ? AND cat = 0"))) {
+            db.rollback();
+            return false;
+        }
+        q.addBindValue(vol);
+        if (!q.exec()) {
+            db.rollback();
+            return false;
+        }
+        while (q.next()) {
+            FolderNode node;
+            node.id = q.value(0).toLongLong();
+            const QByteArray fidBytes = q.value(1).toByteArray();
+            node.parentFid = q.value(2).toByteArray();
+            const auto flags = static_cast<std::uint32_t>(q.value(3).toLongLong());
+            node.oldSize = q.value(4).toLongLong();
+            node.isRoot = (flags & core::EntryFlags::Root) != 0;
+            const int idx = static_cast<int>(nodes.size());
+            if (fidBytes.size() == 16)
+                byFid.emplace(std::string(fidBytes.constData(), static_cast<std::size_t>(fidBytes.size())), idx);
+            nodes.push_back(std::move(node));
+        }
+    }
+
+    if (nodes.empty())
+        return db.commit();
+
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].isRoot || nodes[i].parentFid.size() != 16)
+            continue;
+        const auto it = byFid.find(
+            std::string(nodes[i].parentFid.constData(), static_cast<std::size_t>(nodes[i].parentFid.size())));
+        if (it == byFid.end() || it->second == static_cast<int>(i))
+            continue;
+        nodes[i].parentIdx = it->second;
+        ++nodes[static_cast<std::size_t>(it->second)].inDegree;
+    }
+
+    {
+        QSqlQuery q(db);
+        q.setForwardOnly(true);
+        if (!q.prepare(QStringLiteral("SELECT parent_fid, size FROM entries WHERE vol = ? AND cat <> 0"))) {
+            db.rollback();
+            return false;
+        }
+        q.addBindValue(vol);
+        if (!q.exec()) {
+            db.rollback();
+            return false;
+        }
+        while (q.next()) {
+            const QByteArray parentFid = q.value(0).toByteArray();
+            if (parentFid.size() != 16)
+                continue;
+            const auto it = byFid.find(
+                std::string(parentFid.constData(), static_cast<std::size_t>(parentFid.size())));
+            if (it == byFid.end())
+                continue;
+            const qlonglong sz = q.value(1).toLongLong();
+            if (sz > 0)
+                nodes[static_cast<std::size_t>(it->second)].bytes += sz;
+        }
+    }
+
+    std::vector<int> queue;
+    queue.reserve(nodes.size());
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].inDegree == 0)
+            queue.push_back(static_cast<int>(i));
+    }
+    for (std::size_t head = 0; head < queue.size(); ++head) {
+        const FolderNode &u = nodes[static_cast<std::size_t>(queue[head])];
+        const int p = u.parentIdx;
+        if (p < 0)
+            continue;
+        FolderNode &parent = nodes[static_cast<std::size_t>(p)];
+        parent.bytes += u.bytes;
+        if (--parent.inDegree == 0)
+            queue.push_back(p);
+    }
+
+    QSqlQuery upd(db);
+    if (!upd.prepare(QStringLiteral("UPDATE entries SET size = ? WHERE id = ?"))) {
+        db.rollback();
+        return false;
+    }
+    for (const FolderNode &node : nodes) {
+        if (node.bytes == node.oldSize)
+            continue;
+        upd.bindValue(0, node.bytes);
+        upd.bindValue(1, node.id);
+        if (!upd.exec()) {
+            db.rollback();
+            return false;
+        }
+        upd.finish();
+    }
+
+    return db.commit();
+}
+
+bool recomputeAllVolumeFolderSizes(Connection &c)
+{
+    std::vector<core::VolumeId> vols;
+    {
+        QSqlQuery q(c.db());
+        if (!q.exec(QStringLiteral("SELECT id FROM volumes")))
+            return false;
+        while (q.next())
+            vols.push_back(static_cast<core::VolumeId>(q.value(0).toInt()));
+    }
+    for (const core::VolumeId vol : vols) {
+        if (!recomputeVolumeFolderSizes(c, vol))
+            return false;
+    }
+    return true;
+}
+
+/// Walks up the ancestor chain from \p startParentFid to the volume root and adds \p byteDelta
+/// to each folder's cached size. Caller must hold an open transaction.
+bool propagateFolderSizeDelta(QSqlDatabase &db,
+                              int vol,
+                              const QByteArray &startParentFid,
+                              qlonglong byteDelta,
+                              core::CategoryMask *touchedOut = nullptr)
+{
+    if (byteDelta == 0 || startParentFid.size() != 16)
+        return true;
+
+    QSqlQuery findParent(db);
+    QSqlQuery addSize(db);
+    if (!findParent.prepare(QStringLiteral(
+            "SELECT id, parent_fid, flags FROM entries WHERE vol = ? AND fid = ? AND cat = 0 LIMIT 1"))
+        || !addSize.prepare(QStringLiteral("UPDATE entries SET size = MAX(0, size + ?) WHERE id = ?"))) {
+        return false;
+    }
+
+    QByteArray curFid = startParentFid;
+    std::set<qlonglong> visited;
+    for (int step = 0; step < kMaxPathSteps && curFid.size() == 16; ++step) {
+        findParent.bindValue(0, vol);
+        findParent.bindValue(1, curFid);
+        if (!findParent.exec())
+            return false;
+        if (!findParent.next()) {
+            findParent.finish();
+            break;
+        }
+        const qlonglong id = findParent.value(0).toLongLong();
+        const QByteArray nextParent = findParent.value(1).toByteArray();
+        const auto flags = static_cast<std::uint32_t>(findParent.value(2).toLongLong());
+        findParent.finish();
+
+        if (!visited.insert(id).second)
+            break;
+
+        addSize.bindValue(0, byteDelta);
+        addSize.bindValue(1, id);
+        if (!addSize.exec())
+            return false;
+        addSize.finish();
+
+        if (touchedOut)
+            *touchedOut |= (std::uint32_t{1} << static_cast<int>(core::Category::Folder));
+
+        if ((flags & core::EntryFlags::Root) != 0)
+            break;
+        curFid = nextParent;
+    }
+    return true;
 }
 
 /// Drops the indexes of bulk-load mode and records it. Runs inside the caller's transaction, so a
@@ -201,9 +422,10 @@ bool createListIndexes(Connection &c)
 struct IndexStore::Impl {
     // The connection is declared first so it outlives (and is closed after) the queries below.
     Connection conn;
-    std::set<core::VolumeId> pending; ///< volumes begun in this process and not finished
-    bool bulkLoad = false;            ///< the list indexes are dropped for the running scan(s)
-    bool inSession = false;           ///< between beginScan() and endScan(): build the indexes once, at the end
+    std::set<core::VolumeId> pending;        ///< volumes begun in this process and not finished
+    std::set<core::VolumeId> sessionVolumes; ///< volumes begun inside beginScan() .. endScan()
+    bool bulkLoad = false;                   ///< the list indexes are dropped for the running scan(s)
+    bool inSession = false;                  ///< between beginScan() and endScan(): build the indexes once, at the end
     QSqlQuery findVolume;
     QSqlQuery volumeExists;
     QSqlQuery insertEntry;
@@ -301,10 +523,16 @@ std::unique_ptr<IndexStore> IndexStore::open(const QString &databaseFile, OpenSt
             ok = impl->conn.enableWal();
         if (ok && isNew)
             ok = createSchema(impl->conn);
-        // An earlier process may have stopped during a scan that had dropped the list indexes: build
-        // them again now, so the library is never left without them.
-        if (ok && !isNew && !listIndexesFlag(impl->conn))
-            ok = createListIndexes(impl->conn);
+        // An earlier process may have stopped during a scan that had dropped the list indexes:
+        // recompute folder sizes and rebuild indexes now so the library is never left inconsistent.
+        if (ok && !isNew && !listIndexesFlag(impl->conn)) {
+            ok = recomputeAllVolumeFolderSizes(impl->conn)
+                && setFolderSizesVersion(impl->conn, kFolderSizesVersion)
+                && createListIndexes(impl->conn);
+        } else if (ok && !isNew && folderSizesVersion(impl->conn) < kFolderSizesVersion) {
+            ok = recomputeAllVolumeFolderSizes(impl->conn)
+                && setFolderSizesVersion(impl->conn, kFolderSizesVersion);
+        }
         if (!ok || !impl->prepare()) {
             impl.reset();
             // A half-made new file is ours to remove; an existing valid one is left alone.
@@ -398,6 +626,8 @@ core::VolumeId IndexStore::beginVolume(const core::VolumeInfo &info)
         if (d->pending.empty())
             d->enterScanMode();
         d->pending.insert(static_cast<core::VolumeId>(id));
+        if (d->inSession)
+            d->sessionVolumes.insert(static_cast<core::VolumeId>(id));
         return static_cast<core::VolumeId>(id);
     } catch (...) {
         return 0;
@@ -457,12 +687,14 @@ bool IndexStore::appendBatch(core::VolumeId volume, std::span<const core::ScanRe
                 break;
             }
             const std::string &skey = keys[i];
+            const bool isFolder = (cat == static_cast<std::size_t>(core::Category::Folder));
+            const qlonglong storedSize = isFolder ? 0 : static_cast<qlonglong>(r.size);
             q.bindValue(0, volume);
             q.bindValue(1, toBytes(r.fid));
             q.bindValue(2, toBytes(r.parentFid));
             q.bindValue(3, toQString(r.name));
             q.bindValue(4, QByteArray(skey.data(), static_cast<qsizetype>(skey.size())));
-            q.bindValue(5, static_cast<qlonglong>(r.size));
+            q.bindValue(5, storedSize);
             q.bindValue(6, static_cast<qlonglong>(r.mtimeMs));
             q.bindValue(7, static_cast<qlonglong>(r.ctimeMs));
             q.bindValue(8, static_cast<int>(cat));
@@ -473,7 +705,8 @@ bool IndexStore::appendBatch(core::VolumeId volume, std::span<const core::ScanRe
                 break;
             }
             ++n[cat];
-            bytes[cat] += r.size;
+            if (!isFolder)
+                bytes[cat] += storedSize;
         }
         q.finish();
 
@@ -519,7 +752,11 @@ bool IndexStore::finishVolume(core::VolumeId volume)
         // The scan data is final. If the indexes are missing, first move the log into the database
         // file (the log is big after a bulk load), then build them; the big page cache is kept for the
         // sort. The list indexes come back whichever volume finishes first.
-        // Inside a scan session (beginScan) the build waits for endScan(): one build for all volumes.
+        // Inside a scan session (beginScan) folder-size rollup and index rebuild wait for endScan().
+        if (!d->inSession) {
+            if (!recomputeVolumeFolderSizes(c, volume))
+                return false;
+        }
         const bool rebuild = !d->inSession && !listIndexesFlag(c);
         if (rebuild) {
             c.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)"));
@@ -549,6 +786,7 @@ bool IndexStore::finishVolume(core::VolumeId volume)
 void IndexStore::beginScan()
 {
     d->inSession = true;
+    d->sessionVolumes.clear();
 }
 
 bool IndexStore::endScan()
@@ -558,8 +796,16 @@ bool IndexStore::endScan()
         d->inSession = false;
         // Volumes of a cancelled scan stay incomplete (scan_complete = 0) but are no longer pending.
         d->pending.clear();
+        const std::set<core::VolumeId> volumes = std::move(d->sessionVolumes);
+        d->sessionVolumes.clear();
         bool ok = true;
-        if (!listIndexesFlag(c)) {
+        for (const core::VolumeId vol : volumes) {
+            if (!recomputeVolumeFolderSizes(c, vol)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok && !listIndexesFlag(c)) {
             c.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)"));
             ok = createListIndexes(c);
         }
@@ -624,9 +870,10 @@ bool IndexStore::removeEntry(core::EntryId id)
         qlonglong size = 0;
         int cat = 0;
         QString key;
+        QByteArray parentFid;
         {
             QSqlQuery q(db);
-            ok = q.prepare(QStringLiteral("SELECT vol, size, cat, key FROM entries WHERE id = ?"));
+            ok = q.prepare(QStringLiteral("SELECT vol, size, cat, key, parent_fid FROM entries WHERE id = ?"));
             q.addBindValue(static_cast<qlonglong>(id));
             if (ok && q.exec() && q.next()) {
                 found = true;
@@ -634,6 +881,7 @@ bool IndexStore::removeEntry(core::EntryId id)
                 size = q.value(1).toLongLong();
                 cat = q.value(2).toInt();
                 key = q.value(3).toString();
+                parentFid = q.value(4).toByteArray();
             }
         }
         // Folders are not removed this way (their children would be orphaned).
@@ -662,6 +910,8 @@ bool IndexStore::removeEntry(core::EntryId id)
             q.addBindValue(cat);
             ok = ok && q.exec();
         }
+        if (ok && size > 0)
+            ok = propagateFolderSizeDelta(db, static_cast<int>(vol), parentFid, -size);
         if (!ok || !db.commit()) {
             db.rollback();
             return false;
@@ -787,7 +1037,8 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                 return false;
             deleteById.finish();
             --deltaN[static_cast<std::size_t>(cat)];
-            deltaBytes[static_cast<std::size_t>(cat)] -= size;
+            if (cat != static_cast<int>(core::Category::Folder))
+                deltaBytes[static_cast<std::size_t>(cat)] -= size;
             result.touchedCategories |= (std::uint32_t{1} << cat);
             ++result.removed;
             return true;
@@ -795,15 +1046,18 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
 
         // 1. Recursive subtree removals (folders + all descendants).
         if (ok && !delta.removeSubtrees.empty()) {
+            QSqlQuery rootParentQ(db);
             QSqlQuery treeQ(db);
-            ok = treeQ.prepare(QStringLiteral(
-                "WITH RECURSIVE tree(id, fid, cat, size, key, flags) AS ("
-                "  SELECT id, fid, cat, size, key, flags FROM entries WHERE vol = ? AND fid = ?"
-                "  UNION ALL"
-                "  SELECT e.id, e.fid, e.cat, e.size, e.key, e.flags "
-                "  FROM entries e JOIN tree t ON e.vol = ? AND e.parent_fid = t.fid"
-                ") "
-                "SELECT id, cat, size, key, flags FROM tree"));
+            ok = rootParentQ.prepare(QStringLiteral(
+                     "SELECT parent_fid, flags FROM entries WHERE vol = ? AND fid = ? LIMIT 1"))
+                && treeQ.prepare(QStringLiteral(
+                    "WITH RECURSIVE tree(id, fid, cat, size, key, flags) AS ("
+                    "  SELECT id, fid, cat, size, key, flags FROM entries WHERE vol = ? AND fid = ?"
+                    "  UNION ALL"
+                    "  SELECT e.id, e.fid, e.cat, e.size, e.key, e.flags "
+                    "  FROM entries e JOIN tree t ON e.vol = ? AND e.parent_fid = t.fid"
+                    ") "
+                    "SELECT id, cat, size, key, flags FROM tree"));
             std::set<qlonglong> seenIds;
             struct DeadRow {
                 qlonglong id;
@@ -815,6 +1069,22 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                 if (!ok)
                     break;
                 const QByteArray fb = toBytes(folderFid);
+                QByteArray rootParentFid;
+                bool isRootFolder = false;
+                rootParentQ.bindValue(0, vol);
+                rootParentQ.bindValue(1, fb);
+                if (!rootParentQ.exec()) {
+                    ok = false;
+                    break;
+                }
+                if (rootParentQ.next()) {
+                    rootParentFid = rootParentQ.value(0).toByteArray();
+                    isRootFolder = (static_cast<std::uint32_t>(rootParentQ.value(1).toLongLong())
+                                    & core::EntryFlags::Root)
+                        != 0;
+                }
+                rootParentQ.finish();
+
                 treeQ.bindValue(0, vol);
                 treeQ.bindValue(1, fb);
                 treeQ.bindValue(2, vol);
@@ -834,11 +1104,18 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                                     treeQ.value(3).toString()});
                 }
                 treeQ.finish();
+                qlonglong subtreeFileBytes = 0;
                 for (const DeadRow &row : rows) {
                     if (!removeCollectedRow(row.id, row.cat, row.size, row.key)) {
                         ok = false;
                         break;
                     }
+                    if (row.cat != static_cast<int>(core::Category::Folder) && row.size > 0)
+                        subtreeFileBytes += row.size;
+                }
+                if (ok && !isRootFolder && subtreeFileBytes > 0) {
+                    ok = propagateFolderSizeDelta(db, vol, rootParentFid, -subtreeFileBytes,
+                                                  &result.touchedCategories);
                 }
             }
         }
@@ -847,7 +1124,7 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
         if (ok && !delta.removeFiles.empty()) {
             QSqlQuery findFile(db);
             ok = findFile.prepare(QStringLiteral(
-                "SELECT id, cat, size, key, flags FROM entries WHERE vol = ? AND fid = ?"));
+                "SELECT id, cat, size, key, flags, parent_fid FROM entries WHERE vol = ? AND fid = ?"));
             for (const core::FileId &fileFid : delta.removeFiles) {
                 if (!ok)
                     break;
@@ -862,6 +1139,7 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                     int cat;
                     qlonglong size;
                     QString key;
+                    QByteArray parentFid;
                 };
                 std::vector<FileRow> rows;
                 while (findFile.next()) {
@@ -870,13 +1148,19 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                     if (cat == static_cast<int>(core::Category::Folder) || (flags & core::EntryFlags::Root))
                         continue;
                     rows.push_back({findFile.value(0).toLongLong(), cat, findFile.value(2).toLongLong(),
-                                    findFile.value(3).toString()});
+                                    findFile.value(3).toString(), findFile.value(5).toByteArray()});
                 }
                 findFile.finish();
                 for (const FileRow &row : rows) {
                     if (!removeCollectedRow(row.id, row.cat, row.size, row.key)) {
                         ok = false;
                         break;
+                    }
+                    if (row.size > 0) {
+                        ok = propagateFolderSizeDelta(db, vol, row.parentFid, -row.size,
+                                                      &result.touchedCategories);
+                        if (!ok)
+                            break;
                     }
                 }
             }
@@ -903,14 +1187,16 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                 qlonglong size;
                 QString key;
             };
+            std::set<qlonglong> seenRefreshIds;
             for (const core::FolderRefresh &fr : delta.refreshedFolders) {
                 if (!ok)
                     break;
+                const QByteArray frFolderFidBytes = toBytes(fr.folderFid);
                 std::set<QByteArray> keep;
                 for (const core::FileId &cfid : fr.currentDirectFids)
                     keep.insert(toBytes(cfid));
                 directQ.bindValue(0, vol);
-                directQ.bindValue(1, toBytes(fr.folderFid));
+                directQ.bindValue(1, frFolderFidBytes);
                 if (!directQ.exec()) {
                     ok = false;
                     break;
@@ -933,11 +1219,16 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                     }
                 }
                 directQ.finish();
+                qlonglong removedBytesUnderFolder = 0;
                 for (const DeadRow &row : deadFiles) {
+                    if (!seenRefreshIds.insert(row.id).second)
+                        continue;
                     if (!removeCollectedRow(row.id, row.cat, row.size, row.key)) {
                         ok = false;
                         break;
                     }
+                    if (row.size > 0)
+                        removedBytesUnderFolder += row.size;
                 }
                 for (const QByteArray &subFid : deadSubtrees) {
                     if (!ok)
@@ -954,7 +1245,10 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                         const auto flags = static_cast<std::uint32_t>(treeQ.value(4).toLongLong());
                         if (flags & core::EntryFlags::Root)
                             continue;
-                        rows.push_back({treeQ.value(0).toLongLong(), treeQ.value(1).toInt(),
+                        const qlonglong rowId = treeQ.value(0).toLongLong();
+                        if (!seenRefreshIds.insert(rowId).second)
+                            continue;
+                        rows.push_back({rowId, treeQ.value(1).toInt(),
                                         treeQ.value(2).toLongLong(), treeQ.value(3).toString()});
                     }
                     treeQ.finish();
@@ -963,12 +1257,19 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                             ok = false;
                             break;
                         }
+                        if (row.cat != static_cast<int>(core::Category::Folder) && row.size > 0)
+                            removedBytesUnderFolder += row.size;
                     }
+                }
+                if (ok && removedBytesUnderFolder > 0) {
+                    ok = propagateFolderSizeDelta(db, vol, frFolderFidBytes, -removedBytesUnderFolder,
+                                                  &result.touchedCategories);
                 }
             }
         }
 
-        // 3. Upserts (inserts and in-place updates).
+        // 3. Upserts (inserts and in-place updates). Process folders before files so new parents exist
+        //    before their children propagate size deltas up the chain.
         if (ok && !delta.upserts.empty()) {
             QSqlQuery findEntry(db);
             QSqlQuery updateEntry(db);
@@ -980,14 +1281,23 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                     "mtime = ?, ctime = ?, cat = ?, flags = ?, key = ? WHERE id = ?"));
             QSqlQuery &ins = d->insertEntry;
 
-            for (const core::ScanRecord &r : delta.upserts) {
+            std::vector<std::size_t> upsertOrder(delta.upserts.size());
+            for (std::size_t i = 0; i < upsertOrder.size(); ++i)
+                upsertOrder[i] = i;
+            std::stable_partition(upsertOrder.begin(), upsertOrder.end(), [&](std::size_t i) {
+                return delta.upserts[i].category == core::Category::Folder;
+            });
+
+            for (const std::size_t uIdx : upsertOrder) {
                 if (!ok)
                     break;
+                const core::ScanRecord &r = delta.upserts[uIdx];
                 const int cat = static_cast<int>(r.category);
                 if (cat < 0 || cat >= core::kCategoryCount) {
                     ok = false;
                     break;
                 }
+                const bool isFolder = (cat == static_cast<int>(core::Category::Folder));
                 const QString nameQ = toQString(r.name);
                 const QStringView nameView(r.name.data(), static_cast<qsizetype>(r.name.size()));
                 const std::string skeyBytes = text::sortKeyBytes(nameView);
@@ -1015,7 +1325,12 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                     const QString oldKey = findEntry.value(8).toString();
                     findEntry.finish();
 
-                    if (oldParent == parentBytes && oldName == nameQ && oldSize == r.size
+                    const bool oldWasFolder = (oldCat == static_cast<int>(core::Category::Folder));
+                    const qlonglong effectiveSize = isFolder
+                        ? (oldWasFolder ? oldSize : 0)
+                        : std::max<qlonglong>(0, static_cast<qlonglong>(r.size));
+
+                    if (oldParent == parentBytes && oldName == nameQ && oldSize == effectiveSize
                         && oldMtime == r.mtimeMs && oldCtime == r.ctimeMs && oldCat == cat
                         && oldFlags == r.flags) {
                         continue;
@@ -1032,11 +1347,19 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                             ftsInsert.finish();
                         }
                     }
+
+                    // If a folder moves across parents, subtract its subtree bytes from old ancestors
+                    // before rewriting parent_fid so the old chain does not loop through the new parent.
+                    if (ok && isFolder && oldWasFolder && oldParent != parentBytes && oldSize > 0) {
+                        ok = propagateFolderSizeDelta(db, vol, oldParent, -oldSize,
+                                                      &result.touchedCategories);
+                    }
+
                     if (ok) {
                         updateEntry.bindValue(0, parentBytes);
                         updateEntry.bindValue(1, nameQ);
                         updateEntry.bindValue(2, skeyQ);
-                        updateEntry.bindValue(3, static_cast<qlonglong>(r.size));
+                        updateEntry.bindValue(3, effectiveSize);
                         updateEntry.bindValue(4, static_cast<qlonglong>(r.mtimeMs));
                         updateEntry.bindValue(5, static_cast<qlonglong>(r.ctimeMs));
                         updateEntry.bindValue(6, cat);
@@ -1046,29 +1369,62 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                         ok = updateEntry.exec();
                         updateEntry.finish();
                     }
+
+                    if (ok) {
+                        if (isFolder && oldWasFolder) {
+                            if (oldParent != parentBytes && oldSize > 0) {
+                                ok = propagateFolderSizeDelta(db, vol, parentBytes, oldSize,
+                                                              &result.touchedCategories);
+                            }
+                        } else if (!isFolder && !oldWasFolder) {
+                            if (oldParent == parentBytes) {
+                                ok = propagateFolderSizeDelta(db, vol, parentBytes,
+                                                              effectiveSize - oldSize,
+                                                              &result.touchedCategories);
+                            } else {
+                                ok = propagateFolderSizeDelta(db, vol, oldParent, -oldSize,
+                                                              &result.touchedCategories)
+                                    && propagateFolderSizeDelta(db, vol, parentBytes, effectiveSize,
+                                                                &result.touchedCategories);
+                            }
+                        } else if (!isFolder && oldWasFolder) {
+                            ok = propagateFolderSizeDelta(db, vol, parentBytes, effectiveSize,
+                                                          &result.touchedCategories);
+                        } else if (isFolder && !oldWasFolder) {
+                            ok = propagateFolderSizeDelta(db, vol, oldParent, -oldSize,
+                                                          &result.touchedCategories);
+                        }
+                    }
+
                     if (ok) {
                         if (oldCat == cat) {
-                            deltaBytes[static_cast<std::size_t>(cat)] += (r.size - oldSize);
+                            if (!isFolder)
+                                deltaBytes[static_cast<std::size_t>(cat)] += (effectiveSize - oldSize);
                         } else {
                             if (oldCat >= 0 && oldCat < core::kCategoryCount) {
                                 --deltaN[static_cast<std::size_t>(oldCat)];
-                                deltaBytes[static_cast<std::size_t>(oldCat)] -= oldSize;
+                                if (!oldWasFolder)
+                                    deltaBytes[static_cast<std::size_t>(oldCat)] -= oldSize;
                                 result.touchedCategories |= (std::uint32_t{1} << oldCat);
                             }
                             ++deltaN[static_cast<std::size_t>(cat)];
-                            deltaBytes[static_cast<std::size_t>(cat)] += r.size;
+                            if (!isFolder)
+                                deltaBytes[static_cast<std::size_t>(cat)] += effectiveSize;
                         }
                         result.touchedCategories |= (std::uint32_t{1} << cat);
                         ++result.upserted;
                     }
                 } else {
                     findEntry.finish();
+                    const qlonglong insertSize = isFolder
+                        ? 0
+                        : std::max<qlonglong>(0, static_cast<qlonglong>(r.size));
                     ins.bindValue(0, vol);
                     ins.bindValue(1, fidBytes);
                     ins.bindValue(2, parentBytes);
                     ins.bindValue(3, nameQ);
                     ins.bindValue(4, skeyQ);
-                    ins.bindValue(5, static_cast<qlonglong>(r.size));
+                    ins.bindValue(5, insertSize);
                     ins.bindValue(6, static_cast<qlonglong>(r.mtimeMs));
                     ins.bindValue(7, static_cast<qlonglong>(r.ctimeMs));
                     ins.bindValue(8, cat);
@@ -1083,9 +1439,14 @@ core::DeltaApplyResult IndexStore::applyDelta(const core::IndexDelta &delta)
                         ok = ftsInsert.exec();
                         ftsInsert.finish();
                     }
+                    if (ok && !isFolder && insertSize > 0) {
+                        ok = propagateFolderSizeDelta(db, vol, parentBytes, insertSize,
+                                                      &result.touchedCategories);
+                    }
                     if (ok) {
                         ++deltaN[static_cast<std::size_t>(cat)];
-                        deltaBytes[static_cast<std::size_t>(cat)] += r.size;
+                        if (!isFolder)
+                            deltaBytes[static_cast<std::size_t>(cat)] += insertSize;
                         result.touchedCategories |= (std::uint32_t{1} << cat);
                         ++result.upserted;
                     }

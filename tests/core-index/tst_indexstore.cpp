@@ -189,6 +189,9 @@ private slots:
     void deltaRecursiveSubtreeDelete();
     void journalAnchorAndFolderStamps();
     void findFileIdByPathLookup();
+    void folderSizesComputedOnScanAndSortedBySize();
+    void folderSizesUpdatedOnDeltaAndRemove();
+    void folderSizesCycleSafe();
 };
 
 void TstIndexStore::initTestCase()
@@ -1122,7 +1125,10 @@ bool keptCountsEqualTable(const QString &file, core::ILibraryReader &reader)
     const core::LibraryCounts c = reader.counts();
     for (int cat = 0; cat < core::kCategoryCount; ++cat) {
         const auto totals = tableTotals(file, cat);
-        if (totals.first != c.entries[static_cast<std::size_t>(cat)] || totals.second != c.bytes[static_cast<std::size_t>(cat)])
+        if (totals.first != c.entries[static_cast<std::size_t>(cat)])
+            return false;
+        const qint64 expectedBytes = (cat == static_cast<int>(Category::Folder)) ? qint64(0) : totals.second;
+        if (expectedBytes != c.bytes[static_cast<std::size_t>(cat)])
             return false;
     }
     return true;
@@ -2342,6 +2348,241 @@ void TstIndexStore::findFileIdByPathLookup()
 
     const std::array<std::u16string, 2> missing{u"photos", u"dog.jpg"};
     QVERIFY(!store->findFileIdByPath(v, missing).has_value());
+}
+
+void TstIndexStore::folderSizesComputedOnScanAndSortedBySize()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("folders.db"));
+    Maker m;
+
+    ScanRecord rootRec = m.make(u"D:\\", Category::Folder, 0, {}, core::EntryFlags::Root);
+    ScanRecord big = m.make(u"Big", Category::Folder, 0, rootRec.fid);
+    ScanRecord inner = m.make(u"Inner", Category::Folder, 0, big.fid);
+    ScanRecord small = m.make(u"Small", Category::Folder, 0, rootRec.fid);
+    ScanRecord empty = m.make(u"Empty", Category::Folder, 0, rootRec.fid);
+    ScanRecord fInner = m.make(u"video.mp4", Category::Video, 5000, inner.fid);
+    ScanRecord fBig = m.make(u"photo.jpg", Category::Image, 1000, big.fid);
+    ScanRecord fSmall = m.make(u"note.txt", Category::Document, 200, small.fid);
+
+    {
+        auto store = IndexStore::open(file);
+        QVERIFY(store);
+        store->beginScan();
+        const auto v = store->beginVolume(volume(QStringLiteral("D:\\"), 1));
+        QVERIFY(store->appendBatch(v, std::vector<ScanRecord>{rootRec, big, inner, small, empty, fInner, fBig, fSmall}));
+        QVERIFY(store->finishVolume(v));
+        QVERIFY(store->endScan());
+    }
+
+    auto verifySizes = [&] {
+        auto reader = IndexStore::openReader(file);
+        QVERIFY(reader);
+        auto view = reader->openView({Category::Folder, core::SortOrder::LargestFirst});
+        QVERIFY(view);
+        const auto rows = allRows(*view);
+        QCOMPARE(namesOf(rows), (QStringList{QStringLiteral("D:\\"), QStringLiteral("Big"), QStringLiteral("Inner"),
+                                             QStringLiteral("Small"), QStringLiteral("Empty")}));
+        QCOMPARE(rows[0].size, std::int64_t(6200));
+        QCOMPARE(rows[1].size, std::int64_t(6000));
+        QCOMPARE(rows[2].size, std::int64_t(5000));
+        QCOMPARE(rows[3].size, std::int64_t(200));
+        QCOMPARE(rows[4].size, std::int64_t(0));
+        QCOMPARE(reader->counts().bytes[static_cast<std::size_t>(Category::Folder)], std::int64_t(0));
+        QVERIFY(keptCountsEqualTable(file, *reader));
+    };
+
+    verifySizes();
+
+    // Verify single-volume non-session finishVolume also computes sizes.
+    {
+        auto store = IndexStore::open(file);
+        QVERIFY(store);
+        const auto v = store->beginVolume(volume(QStringLiteral("D:\\"), 1));
+        QVERIFY(store->appendBatch(v, std::vector<ScanRecord>{rootRec, big, inner, small, empty, fInner, fBig, fSmall}));
+        QVERIFY(store->finishVolume(v));
+    }
+    verifySizes();
+
+    // Simulate an older DB without folder_sizes_version and zeroed folder sizes.
+    {
+        TestDb t(file);
+        QVERIFY(t.isOpen());
+        QSqlQuery q(t.db());
+        QVERIFY(q.exec(QStringLiteral("UPDATE entries SET size = 0 WHERE cat = 0")));
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM meta WHERE key = 'folder_sizes_version'")));
+    }
+    {
+        auto store = IndexStore::open(file);
+        QVERIFY(store);
+    }
+    QCOMPARE(metaValue(file, QStringLiteral("folder_sizes_version")), QStringLiteral("1"));
+    verifySizes();
+}
+
+void TstIndexStore::folderSizesUpdatedOnDeltaAndRemove()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("delta_sizes.db"));
+    Maker m;
+
+    ScanRecord rootRec = m.make(u"D:\\", Category::Folder, 0, {}, core::EntryFlags::Root);
+    ScanRecord dirA = m.make(u"A", Category::Folder, 0, rootRec.fid);
+    ScanRecord dirB = m.make(u"B", Category::Folder, 0, rootRec.fid);
+    ScanRecord file1 = m.make(u"f1.bin", Category::Other, 100, dirA.fid);
+    ScanRecord file2 = m.make(u"f2.bin", Category::Other, 400, dirA.fid);
+
+    auto store = IndexStore::open(file);
+    QVERIFY(store);
+    auto reader = IndexStore::openReader(file);
+    QVERIFY(reader);
+    const auto v = store->beginVolume(volume(QStringLiteral("D:\\"), 1));
+    QVERIFY(store->appendBatch(v, std::vector<ScanRecord>{rootRec, dirA, dirB, file1, file2}));
+    QVERIFY(store->finishVolume(v));
+
+    auto sizeOfFolder = [&](const QString &name) -> std::int64_t {
+        auto view = reader->openView({Category::Folder});
+        for (const EntryRow &r : allRows(*view)) {
+            if (qs(r.name) == name)
+                return r.size;
+        }
+        return -1;
+    };
+    auto idOfFile = [&](const QString &name) -> core::EntryId {
+        auto view = reader->openView({Category::Other});
+        for (const EntryRow &r : allRows(*view)) {
+            if (qs(r.name) == name)
+                return r.id;
+        }
+        return 0;
+    };
+
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(500));
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(500));
+    QCOMPARE(sizeOfFolder(QStringLiteral("B")), std::int64_t(0));
+
+    // removeEntry subtracts from parent and root.
+    QVERIFY(store->removeEntry(idOfFile(QStringLiteral("f1.bin"))));
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(400));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(400));
+
+    // New file listed BEFORE its new parent folder in delta.upserts.
+    ScanRecord subNew = m.make(u"SubNew", Category::Folder, 0, dirB.fid);
+    ScanRecord fNew = m.make(u"fnew.bin", Category::Other, 300, subNew.fid);
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.upserts = {fNew, subNew};
+        const auto res = store->applyDelta(d);
+        QVERIFY(res.ok);
+        QVERIFY((res.touchedCategories & (std::uint32_t{1} << static_cast<int>(Category::Folder))) != 0);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("SubNew")), std::int64_t(300));
+    QCOMPARE(sizeOfFolder(QStringLiteral("B")), std::int64_t(300));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(700));
+
+    // Grow file2 (400 -> 900) and move to B.
+    file2.size = 900;
+    file2.parentFid = dirB.fid;
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.upserts = {file2};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(0));
+    QCOMPARE(sizeOfFolder(QStringLiteral("B")), std::int64_t(1200));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(1200));
+
+    // Rename SubNew (r.size = 0) -> preserves 300 B.
+    subNew.name = u"SubRenamed";
+    subNew.size = 0;
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.upserts = {subNew};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("SubRenamed")), std::int64_t(300));
+
+    // Move SubRenamed from B to A (r.size = 0) -> B drops to 900, A rises to 300.
+    subNew.parentFid = dirA.fid;
+    subNew.size = 0;
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.upserts = {subNew};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("SubRenamed")), std::int64_t(300));
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(300));
+    QCOMPARE(sizeOfFolder(QStringLiteral("B")), std::int64_t(900));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(1200));
+
+    // removeFiles on f2.bin inside B -> B drops to 0, D:\ drops to 300.
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.removeFiles = {file2.fid};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("B")), std::int64_t(0));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(300));
+
+    // removeSubtrees on SubRenamed inside A -> A and D:\ drop to 0.
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.removeSubtrees = {subNew.fid};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(0));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(0));
+
+    // refreshedFolders removes vanished child file + vanished subfolder.
+    ScanRecord subGone = m.make(u"SubGone", Category::Folder, 0, dirA.fid);
+    ScanRecord fDirect = m.make(u"direct.bin", Category::Other, 150, dirA.fid);
+    ScanRecord fSub = m.make(u"sub.bin", Category::Other, 250, subGone.fid);
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.upserts = {subGone, fDirect, fSub};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(400));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(400));
+    {
+        core::IndexDelta d;
+        d.volume = v;
+        d.refreshedFolders = {{dirA.fid, {}}};
+        QVERIFY(store->applyDelta(d).ok);
+    }
+    QCOMPARE(sizeOfFolder(QStringLiteral("A")), std::int64_t(0));
+    QCOMPARE(sizeOfFolder(QStringLiteral("D:\\")), std::int64_t(0));
+    QCOMPARE(reader->counts().bytes[static_cast<std::size_t>(Category::Folder)], std::int64_t(0));
+    QVERIFY(keptCountsEqualTable(file, *reader));
+}
+
+void TstIndexStore::folderSizesCycleSafe()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("cycle.db"));
+    Maker m;
+
+    ScanRecord fA = m.make(u"CycleA", Category::Folder, 0);
+    ScanRecord fB = m.make(u"CycleB", Category::Folder, 0);
+    fA.parentFid = fB.fid;
+    fB.parentFid = fA.fid;
+    ScanRecord item = m.make(u"x.bin", Category::Other, 50, fA.fid);
+
+    auto store = IndexStore::open(file);
+    QVERIFY(store);
+    const auto v = store->beginVolume(volume(QStringLiteral("D:\\"), 1));
+    QVERIFY(store->appendBatch(v, std::vector<ScanRecord>{fA, fB, item}));
+    QVERIFY(store->finishVolume(v));
 }
 
 QTEST_GUILESS_MAIN(TstIndexStore)

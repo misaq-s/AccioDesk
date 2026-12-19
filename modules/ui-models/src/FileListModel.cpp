@@ -351,8 +351,6 @@ QVariant FileListModel::data(const QModelIndex &index, int role) const
     case EntryIdRole:
         return qint64(row->id);
     case SizeTextRole:
-        if (row->category == core::Category::Folder)
-            return QString();
         return locale::formatSize(row->size, m_controller->language());
     case DateTextRole:
         return locale::formatDateTime(row->mtimeMs, m_controller->language(),

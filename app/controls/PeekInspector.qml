@@ -222,13 +222,11 @@ Item {
                     rowSpacing: Theme.space.xs
 
                     AText {
-                        visible: !panel.isFolder
                         text: qsTr("Size")
                         role: Theme.caption
                         color: Theme.color.textMuted
                     }
                     AText {
-                        visible: !panel.isFolder
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: panel.sizeText
