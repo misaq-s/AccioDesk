@@ -496,6 +496,30 @@
         <source>Start from the Home page to build your library.</source>
         <translation>برای ساختن کتابخانه از صفحه‌ی خانه شروع کنید.</translation>
     </message>
+    <message>
+        <source>Duplicates</source>
+        <translation>فایل‌های تکراری</translation>
+    </message>
+    <message>
+        <source>Checking…</source>
+        <translation>در حال بررسی…</translation>
+    </message>
+    <message>
+        <source>%1 duplicate files</source>
+        <translation>%1 فایل تکراری</translation>
+    </message>
+    <message>
+        <source>Checking for duplicates…</source>
+        <translation>در حال جستجوی فایل‌های تکراری…</translation>
+    </message>
+    <message>
+        <source>%1 groups · %2 can be freed</source>
+        <translation>%1 گروه · %2 قابل آزادسازی</translation>
+    </message>
+    <message>
+        <source>No duplicate files found in this category.</source>
+        <translation>هیچ فایل تکراری در این دسته‌بندی پیدا نشد.</translation>
+    </message>
 </context>
 <context>
     <name>ProgramDialog</name>
@@ -801,6 +825,10 @@
     <message>
         <source>Older</source>
         <translation>قدیمی‌تر</translation>
+    </message>
+    <message>
+        <source>Group %1 · %2 copies · %3 each</source>
+        <translation>گروه %1 · %2 نسخه · هرکدام %3</translation>
     </message>
 </context>
 <context>

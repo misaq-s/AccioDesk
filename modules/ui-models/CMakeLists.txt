@@ -1,5 +1,5 @@
 # ui-models: C++ objects that QML binds to (view models). UI module: may use Qt Qml.
-accio_add_module(ui_models NAMESPACE ui UI DEPENDS core_api core_locale core_classify core_text QT Core Gui Qml)
+accio_add_module(ui_models NAMESPACE ui UI DEPENDS core_api core_locale core_classify core_text cleaner QT Core Gui Qml)
 
 # Registers the QML_ELEMENT types of this library as the QML module "AccioDesk.Models".
 qt_add_qml_module(accio_ui_models

@@ -11,5 +11,6 @@ accio_add_module_tests(scan-win LIBS accio_scan_win accio_scope)
 accio_add_module_tests(watch-win LIBS accio_watch_win accio_scope accio_core_index accio_core_classify)
 accio_add_module_tests(platform-win LIBS accio_platform_win)
 accio_add_module_tests(thumbs LIBS accio_thumbs)
+accio_add_module_tests(cleaner LIBS accio_cleaner)
 accio_add_module_tests(ui-models LIBS accio_ui_models)
 

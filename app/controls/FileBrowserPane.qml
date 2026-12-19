@@ -23,6 +23,7 @@ Item {
     property bool showViewToggle: true
     property bool showHighlights: false
     property bool showDateSections: false
+    property string sectionProperty: ""
     property bool showDate: width >= Theme.size.dateHideWidth
     property bool peekOpen: true
     property string noticeText: ""
@@ -75,6 +76,11 @@ Item {
         : (currentListRow ? currentListRow.driveLabel : "")
 
     function sectionLabel(sec: string): string {
+        if (sec.indexOf("\t") >= 0) {
+            const parts = sec.split("\t")
+            if (parts.length >= 3)
+                return qsTr("Group %1 · %2 copies · %3 each").arg(parts[0]).arg(parts[1]).arg(parts[2])
+        }
         switch (sec) {
         case "today": return qsTr("Today")
         case "yesterday": return qsTr("Yesterday")
@@ -187,7 +193,7 @@ Item {
             Flow {
                 Layout.fillWidth: true
                 spacing: Theme.space.sm
-                visible: pane.showSortChips || pane.showViewToggle || pane.trailingStatusText !== ""
+                visible: pane.showSortChips || pane.showViewToggle || pane.trailingStatusText !== "" || extraToolbarSlot.children.length > 0
 
                 ChoiceChip {
                     visible: pane.showSortChips && pane.showRelevanceSort
@@ -364,7 +370,7 @@ Item {
                     keyNavigationEnabled: true
                     highlightMoveDuration: 0
 
-                    section.property: pane.showDateSections ? "dateSection" : ""
+                    section.property: pane.sectionProperty !== "" ? pane.sectionProperty : (pane.showDateSections ? "dateSection" : "")
                     section.criteria: ViewSection.FullString
                     section.delegate: Rectangle {
                         id: sectionHeader

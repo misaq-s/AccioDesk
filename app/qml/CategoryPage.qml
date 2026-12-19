@@ -11,6 +11,11 @@ Item {
     id: page
 
     property string viewKey
+    property bool showDuplicates: false
+    onViewKeyChanged: {
+        if (page.viewKey === "folder" || page.viewKey === "recent")
+            page.showDuplicates = false
+    }
     // Back to the tiles: button, Escape (when Peek closed), Alt+Left, mouse back button.
     signal closeRequested()
 
@@ -76,6 +81,12 @@ Item {
         viewKey: page.viewKey
     }
 
+    DuplicatesModel {
+        id: duplicates
+        viewKey: page.viewKey
+        active: page.showDuplicates
+    }
+
     CategoryInfo { id: info }
 
     Shortcut {
@@ -130,9 +141,12 @@ Item {
             }
             AText {
                 Layout.fillWidth: true
-                text: page.viewKey === "folder"
-                      ? qsTr("%1 folders").arg(files.countText)
-                      : qsTr("%1 files").arg(files.countText)
+                text: page.showDuplicates
+                      ? (duplicates.busy ? qsTr("Checking…")
+                                         : qsTr("%1 duplicate files").arg(duplicates.countText))
+                      : (page.viewKey === "folder"
+                         ? qsTr("%1 folders").arg(files.countText)
+                         : qsTr("%1 files").arg(files.countText))
                 color: Theme.color.textMuted
                 Layout.alignment: Qt.AlignBaseline
             }
@@ -150,20 +164,42 @@ Item {
             id: browser
             Layout.fillWidth: true
             Layout.fillHeight: true
-            model: files
+            model: page.showDuplicates ? duplicates : files
             accessibleListName: info.title(page.viewKey)
+            showSortChips: !page.showDuplicates
             showHighlights: false
             showDate: page.width >= Theme.size.dateHideWidth
-            showDateSections: files.sortOrder === FileListModel.NewestFirst
+            showDateSections: !page.showDuplicates && files.sortOrder === FileListModel.NewestFirst
+            sectionProperty: page.showDuplicates ? "groupKey" : ""
+            trailingStatusText: !page.showDuplicates
+                                ? ""
+                                : (duplicates.busy
+                                   ? qsTr("Checking for duplicates…")
+                                   : (duplicates.groupCount > 0
+                                      ? qsTr("%1 groups · %2 can be freed").arg(duplicates.groupCountText).arg(duplicates.wastedBytesText)
+                                      : ""))
             currentFolderPath: browser.currentEntryId > 0
                                ? LibraryController.entryFolder(browser.currentEntryId)
                                : ""
-            emptyTitle: page.viewKey === "folder" ? qsTr("No folders here yet.") : qsTr("No files here yet.")
-            emptySubtitle: (LibraryController.scanning || LibraryController.state === LibraryController.Empty)
-                           ? (LibraryController.scanning
-                              ? qsTr("AccioDesk is still looking for files.")
-                              : qsTr("Start from the Home page to build your library."))
-                           : ""
+            emptyVisible: page.showDuplicates
+                          ? (!duplicates.busy && duplicates.count === 0)
+                          : (files.count === 0)
+            emptyTitle: page.showDuplicates
+                        ? qsTr("No duplicate files found in this category.")
+                        : (page.viewKey === "folder" ? qsTr("No folders here yet.") : qsTr("No files here yet."))
+            emptySubtitle: page.showDuplicates
+                           ? ""
+                           : ((LibraryController.scanning || LibraryController.state === LibraryController.Empty)
+                              ? (LibraryController.scanning
+                                 ? qsTr("AccioDesk is still looking for files.")
+                                 : qsTr("Start from the Home page to build your library."))
+                              : "")
+            toolbarExtra: ChoiceChip {
+                visible: page.viewKey !== "folder" && page.viewKey !== "recent"
+                text: qsTr("Duplicates")
+                checked: page.showDuplicates
+                onClicked: page.showDuplicates = !page.showDuplicates
+            }
             onSortOrderSelected: order => {
                 if (files.sortOrder !== order)
                     files.sortOrder = order

@@ -1,0 +1,406 @@
+#include "accio/cleaner/DuplicateFinder.h"
+
+#include <QByteArray>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#ifdef _MSC_VER
+#include <crtdbg.h>
+#endif
+
+using namespace accio;
+using cleaner::DuplicateProgress;
+using cleaner::DuplicateScanOptions;
+using cleaner::DuplicateScanResult;
+using core::Category;
+
+namespace {
+
+// Self-contained in-memory ILibraryReader so this non-UI test target does not pull in
+// UI-module headers (tests/support/FakeLibrary.h currently includes accio/ui/ScanPlan.h).
+class LocalTestLibrary : public core::ILibraryReader
+{
+public:
+    core::EntryId addEntry(core::VolumeId volume, Category category, const QString &fullPath,
+                           std::int64_t size, std::uint32_t flags = 0)
+    {
+        const core::EntryId id = m_nextId++;
+        core::EntryRow row;
+        row.id = id;
+        row.volume = volume;
+        row.name = QFileInfo(fullPath).fileName().toStdU16String();
+        row.size = size;
+        row.category = category;
+        row.flags = flags;
+        m_rows.push_back(std::move(row));
+        m_paths[id] = QDir::toNativeSeparators(fullPath).toStdU16String();
+        return id;
+    }
+
+    core::LibraryCounts counts() override
+    {
+        core::LibraryCounts c;
+        for (const auto &row : m_rows) {
+            const auto idx = static_cast<std::size_t>(row.category);
+            ++c.entries[idx];
+            c.bytes[idx] += row.size;
+        }
+        return c;
+    }
+
+    std::unique_ptr<core::IEntryView> openView(const core::ViewSpec &spec) override
+    {
+        return std::make_unique<View>(m_rows, spec);
+    }
+
+    std::u16string fullPath(core::EntryId id) override
+    {
+        const auto it = m_paths.find(id);
+        return it == m_paths.end() ? std::u16string{} : it->second;
+    }
+
+private:
+    class View : public core::IEntryView
+    {
+    public:
+        View(const std::vector<core::EntryRow> &allRows, core::ViewSpec spec)
+            : m_allRows(allRows), m_spec(spec)
+        {
+            refresh();
+        }
+
+        std::int64_t rowCount() const override { return static_cast<std::int64_t>(m_filtered.size()); }
+
+        std::vector<core::EntryRow> rows(std::int64_t first, int count) override
+        {
+            std::vector<core::EntryRow> out;
+            if (first < 0 || count <= 0)
+                return out;
+            const auto start = static_cast<std::size_t>(first);
+            if (start >= m_filtered.size())
+                return out;
+            const std::size_t end = std::min(m_filtered.size(), start + static_cast<std::size_t>(count));
+            out.reserve(end - start);
+            for (std::size_t i = start; i < end; ++i)
+                out.push_back(m_filtered[i]);
+            return out;
+        }
+
+        void refresh() override
+        {
+            m_filtered.clear();
+            for (const auto &row : m_allRows) {
+                const bool catMatch = m_spec.category
+                    ? row.category == *m_spec.category
+                    : row.category != Category::Folder;
+                if (catMatch)
+                    m_filtered.push_back(row);
+            }
+            const core::SortOrder order = m_spec.order;
+            std::sort(m_filtered.begin(), m_filtered.end(),
+                      [order](const core::EntryRow &a, const core::EntryRow &b) {
+                          const bool desc = order == core::SortOrder::NameDescending
+                              || order == core::SortOrder::NewestFirst
+                              || order == core::SortOrder::LargestFirst;
+                          int cmp = 0;
+                          if (order == core::SortOrder::LargestFirst
+                              || order == core::SortOrder::SmallestFirst) {
+                              cmp = a.size < b.size ? -1 : (a.size > b.size ? 1 : 0);
+                          } else if (order == core::SortOrder::NewestFirst
+                                     || order == core::SortOrder::OldestFirst) {
+                              cmp = a.mtimeMs < b.mtimeMs ? -1 : (a.mtimeMs > b.mtimeMs ? 1 : 0);
+                          } else {
+                              cmp = a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+                          }
+                          if (cmp == 0)
+                              cmp = a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+                          return desc ? cmp > 0 : cmp < 0;
+                      });
+        }
+
+    private:
+        const std::vector<core::EntryRow> &m_allRows;
+        core::ViewSpec m_spec;
+        std::vector<core::EntryRow> m_filtered;
+    };
+
+    core::EntryId m_nextId = 1;
+    std::vector<core::EntryRow> m_rows;
+    std::map<core::EntryId, std::u16string> m_paths;
+};
+
+QString writeBytes(const QTemporaryDir &dir, const QString &name, const QByteArray &data)
+{
+    const QString path = dir.filePath(name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return {};
+    if (file.write(data) != data.size())
+        return {};
+    file.close();
+    return path;
+}
+
+QByteArray makePattern(qsizetype size, char fill)
+{
+    QByteArray data(size, fill);
+    for (qsizetype i = 0; i < size; ++i)
+        data[i] = static_cast<char>((static_cast<unsigned char>(fill) + i) % 251);
+    return data;
+}
+
+std::string sha256Hex(const QByteArray &data)
+{
+    return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex().toStdString();
+}
+
+} // namespace
+
+class TstDuplicateFinder : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase()
+    {
+#if defined(_MSC_VER) && defined(_DEBUG)
+        for (int type : {_CRT_ASSERT, _CRT_ERROR}) {
+            _CrtSetReportMode(type, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+            _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+        }
+#endif
+    }
+
+    void findsSmallAndLargeDuplicatesSortedByWastedSpace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        LocalTestLibrary lib;
+
+        // Small identical files (<= 8 KiB): 2 copies of 512 B -> wasted = 512 B.
+        const QByteArray smallData = makePattern(512, 'S');
+        const QString smallA = writeBytes(dir, QStringLiteral("small_a.bin"), smallData);
+        const QString smallB = writeBytes(dir, QStringLiteral("small_b.bin"), smallData);
+        QVERIFY(!smallA.isEmpty() && !smallB.isEmpty());
+        const core::EntryId smallId1 = lib.addEntry(1, Category::Other, smallA, smallData.size());
+        const core::EntryId smallId2 = lib.addEntry(1, Category::Other, smallB, smallData.size());
+
+        // Large identical files (> 8 KiB): 3 copies of 20 KiB -> wasted = 40 KiB (ranked first).
+        const QByteArray largeData = makePattern(20 * 1024, 'L');
+        const QString largeA = writeBytes(dir, QStringLiteral("large_a.bin"), largeData);
+        const QString largeB = writeBytes(dir, QStringLiteral("large_b.bin"), largeData);
+        const QString largeC = writeBytes(dir, QStringLiteral("large_c.bin"), largeData);
+        QVERIFY(!largeA.isEmpty() && !largeB.isEmpty() && !largeC.isEmpty());
+        const core::EntryId largeId1 = lib.addEntry(1, Category::Video, largeA, largeData.size());
+        const core::EntryId largeId2 = lib.addEntry(1, Category::Video, largeB, largeData.size());
+        const core::EntryId largeId3 = lib.addEntry(1, Category::Video, largeC, largeData.size());
+
+        // Same-size large file differing only in the middle (caught by Stage 3).
+        QByteArray diffMid = largeData;
+        diffMid[10 * 1024] = static_cast<char>(diffMid[10 * 1024] ^ 0xFF);
+        const QString midPath = writeBytes(dir, QStringLiteral("diff_mid.bin"), diffMid);
+        QVERIFY(!midPath.isEmpty());
+        lib.addEntry(1, Category::Video, midPath, diffMid.size());
+
+        // Same-size large files differing at start / end (caught by Stage 2).
+        QByteArray diffStart = largeData;
+        diffStart[0] = static_cast<char>(diffStart[0] ^ 0xFF);
+        const QString startPath = writeBytes(dir, QStringLiteral("diff_start.bin"), diffStart);
+        QVERIFY(!startPath.isEmpty());
+        lib.addEntry(1, Category::Video, startPath, diffStart.size());
+
+        QByteArray diffEnd = largeData;
+        diffEnd[diffEnd.size() - 1] = static_cast<char>(diffEnd[diffEnd.size() - 1] ^ 0xFF);
+        const QString endPath = writeBytes(dir, QStringLiteral("diff_end.bin"), diffEnd);
+        QVERIFY(!endPath.isEmpty());
+        lib.addEntry(1, Category::Video, endPath, diffEnd.size());
+
+        // Unique size file.
+        const QByteArray uniqueData = makePattern(1234, 'U');
+        const QString uniquePath = writeBytes(dir, QStringLiteral("unique.bin"), uniqueData);
+        QVERIFY(!uniquePath.isEmpty());
+        lib.addEntry(1, Category::Document, uniquePath, uniqueData.size());
+
+        // Zero-byte files must be ignored when minSizeBytes = 1.
+        const QString emptyA = writeBytes(dir, QStringLiteral("empty_a.bin"), QByteArray{});
+        const QString emptyB = writeBytes(dir, QStringLiteral("empty_b.bin"), QByteArray{});
+        QVERIFY(!emptyA.isEmpty() && !emptyB.isEmpty());
+        lib.addEntry(1, Category::Other, emptyA, 0);
+        lib.addEntry(1, Category::Other, emptyB, 0);
+
+        std::atomic<bool> cancel{false};
+        std::set<int> stagesSeen;
+        const DuplicateScanResult result = cleaner::findDuplicates(
+            lib, DuplicateScanOptions{}, cancel,
+            [&stagesSeen](const DuplicateProgress &p) { stagesSeen.insert(p.stage); });
+
+        QVERIFY(!result.cancelled);
+        QCOMPARE(result.skippedUnreadable, std::int64_t{0});
+        QCOMPARE(result.groups.size(), std::size_t{2});
+
+        // Group 0: 3x 20 KiB -> 40 KiB wasted.
+        QCOMPARE(result.groups[0].fileSize, std::int64_t{20 * 1024});
+        QCOMPARE(result.groups[0].files.size(), std::size_t{3});
+        QCOMPARE(result.groups[0].wastedBytes(), std::int64_t{40 * 1024});
+        QCOMPARE(result.groups[0].contentHashHex, sha256Hex(largeData));
+        QCOMPARE(result.groups[0].files[0].id, largeId1);
+        QCOMPARE(result.groups[0].files[1].id, largeId2);
+        QCOMPARE(result.groups[0].files[2].id, largeId3);
+
+        // Group 1: 2x 512 B -> 512 B wasted.
+        QCOMPARE(result.groups[1].fileSize, std::int64_t{512});
+        QCOMPARE(result.groups[1].files.size(), std::size_t{2});
+        QCOMPARE(result.groups[1].wastedBytes(), std::int64_t{512});
+        QCOMPARE(result.groups[1].contentHashHex, sha256Hex(smallData));
+        QCOMPARE(result.groups[1].files[0].id, smallId1);
+        QCOMPARE(result.groups[1].files[1].id, smallId2);
+
+        QCOMPARE(result.totalDuplicateFiles, std::int64_t{5});
+        QCOMPARE(result.totalWastedBytes, std::int64_t{40 * 1024 + 512});
+        QVERIFY(stagesSeen.contains(1));
+        QVERIFY(stagesSeen.contains(2));
+        QVERIFY(stagesSeen.contains(3));
+    }
+
+    void filtersByCategoryAndSkipsFoldersOnlineOnlyAndUnplugged()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        LocalTestLibrary lib;
+
+        const QByteArray imgData = makePattern(1024, 'I');
+        const QString img1 = writeBytes(dir, QStringLiteral("img1.jpg"), imgData);
+        const QString img2 = writeBytes(dir, QStringLiteral("img2.jpg"), imgData);
+        const QString imgCloud = writeBytes(dir, QStringLiteral("img_cloud.jpg"), imgData);
+        const QString imgVol2 = writeBytes(dir, QStringLiteral("img_vol2.jpg"), imgData);
+        QVERIFY(!img1.isEmpty() && !img2.isEmpty() && !imgCloud.isEmpty() && !imgVol2.isEmpty());
+
+        const core::EntryId imgId1 = lib.addEntry(1, Category::Image, img1, imgData.size());
+        const core::EntryId imgId2 = lib.addEntry(1, Category::Image, img2, imgData.size());
+        const core::EntryId imgCloudId =
+            lib.addEntry(1, Category::Image, imgCloud, imgData.size(), core::EntryFlags::OnlineOnly);
+        const core::EntryId imgVol2Id = lib.addEntry(2, Category::Image, imgVol2, imgData.size());
+
+        const QByteArray docData = makePattern(2048, 'D');
+        const QString doc1 = writeBytes(dir, QStringLiteral("doc1.pdf"), docData);
+        const QString doc2 = writeBytes(dir, QStringLiteral("doc2.pdf"), docData);
+        QVERIFY(!doc1.isEmpty() && !doc2.isEmpty());
+        const core::EntryId docId1 = lib.addEntry(1, Category::Document, doc1, docData.size());
+        const core::EntryId docId2 = lib.addEntry(1, Category::Document, doc2, docData.size());
+
+        // Folders with non-zero sizes must never be reported.
+        lib.addEntry(1, Category::Folder, dir.filePath(QStringLiteral("folder_a")), 4096);
+        lib.addEntry(1, Category::Folder, dir.filePath(QStringLiteral("folder_b")), 4096);
+
+        // Missing files must be counted in skippedUnreadable.
+        lib.addEntry(1, Category::Archive, dir.filePath(QStringLiteral("missing_a.zip")), 4096);
+        lib.addEntry(1, Category::Archive, dir.filePath(QStringLiteral("missing_b.zip")), 4096);
+
+        std::atomic<bool> cancel{false};
+
+        // Category::Folder returns empty immediately.
+        {
+            DuplicateScanOptions opts;
+            opts.category = Category::Folder;
+            const DuplicateScanResult res = cleaner::findDuplicates(lib, opts, cancel);
+            QVERIFY(!res.cancelled);
+            QVERIFY(res.groups.empty());
+            QCOMPARE(res.skippedUnreadable, std::int64_t{0});
+        }
+
+        // Category::Image on volume 1, skipping OnlineOnly.
+        {
+            DuplicateScanOptions opts;
+            opts.category = Category::Image;
+            opts.skipOnlineOnly = true;
+            opts.connectedVolumes = {1};
+            const DuplicateScanResult res = cleaner::findDuplicates(lib, opts, cancel);
+            QVERIFY(!res.cancelled);
+            QCOMPARE(res.groups.size(), std::size_t{1});
+            QCOMPARE(res.groups[0].files.size(), std::size_t{2});
+            QCOMPARE(res.groups[0].files[0].id, imgId1);
+            QCOMPARE(res.groups[0].files[1].id, imgId2);
+            QCOMPARE(res.skippedUnreadable, std::int64_t{0});
+        }
+
+        // Category::Document on volume 1.
+        {
+            DuplicateScanOptions opts;
+            opts.category = Category::Document;
+            opts.connectedVolumes = {1};
+            const DuplicateScanResult res = cleaner::findDuplicates(lib, opts, cancel);
+            QVERIFY(!res.cancelled);
+            QCOMPARE(res.groups.size(), std::size_t{1});
+            QCOMPARE(res.groups[0].files.size(), std::size_t{2});
+            QCOMPARE(res.groups[0].files[0].id, docId1);
+            QCOMPARE(res.groups[0].files[1].id, docId2);
+        }
+
+        // All file categories on volume 1: finds Document + Image, counts 2 missing Archives.
+        {
+            DuplicateScanOptions opts;
+            opts.category = std::nullopt;
+            opts.skipOnlineOnly = true;
+            opts.connectedVolumes = {1};
+            const DuplicateScanResult res = cleaner::findDuplicates(lib, opts, cancel);
+            QVERIFY(!res.cancelled);
+            QCOMPARE(res.groups.size(), std::size_t{2});
+            QCOMPARE(res.groups[0].fileSize, std::int64_t{2048});
+            QCOMPARE(res.groups[1].fileSize, std::int64_t{1024});
+            QCOMPARE(res.skippedUnreadable, std::int64_t{2});
+        }
+
+        // Including OnlineOnly and volume 2 merges all 4 images into one group.
+        {
+            DuplicateScanOptions opts;
+            opts.category = Category::Image;
+            opts.skipOnlineOnly = false;
+            opts.connectedVolumes = {1, 2};
+            const DuplicateScanResult res = cleaner::findDuplicates(lib, opts, cancel);
+            QVERIFY(!res.cancelled);
+            QCOMPARE(res.groups.size(), std::size_t{1});
+            QCOMPARE(res.groups[0].files.size(), std::size_t{4});
+            QCOMPARE(res.groups[0].files[0].id, imgId1);
+            QCOMPARE(res.groups[0].files[1].id, imgId2);
+            QCOMPARE(res.groups[0].files[2].id, imgCloudId);
+            QCOMPARE(res.groups[0].files[3].id, imgVol2Id);
+        }
+    }
+
+    void cancelsCleanly()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        LocalTestLibrary lib;
+        const QByteArray data = makePattern(1024, 'C');
+        const QString p1 = writeBytes(dir, QStringLiteral("c1.bin"), data);
+        const QString p2 = writeBytes(dir, QStringLiteral("c2.bin"), data);
+        QVERIFY(!p1.isEmpty() && !p2.isEmpty());
+        lib.addEntry(1, Category::Other, p1, data.size());
+        lib.addEntry(1, Category::Other, p2, data.size());
+
+        std::atomic<bool> cancel{true};
+        const DuplicateScanResult res = cleaner::findDuplicates(lib, DuplicateScanOptions{}, cancel);
+        QVERIFY(res.cancelled);
+        QVERIFY(res.groups.empty());
+    }
+};
+
+QTEST_GUILESS_MAIN(TstDuplicateFinder)
+#include "tst_duplicatefinder.moc"

@@ -39,6 +39,7 @@ add_subdirectory(modules/scan-win)
 add_subdirectory(modules/watch-win)
 add_subdirectory(modules/platform-win)
 add_subdirectory(modules/thumbs)
+add_subdirectory(modules/cleaner)
 add_subdirectory(modules/ui-models)
 
 add_subdirectory(app)
