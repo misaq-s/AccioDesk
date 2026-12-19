@@ -32,6 +32,15 @@ class DuplicatesModel : public QAbstractListModel
     Q_PROPERTY(QString wastedBytesText READ wastedBytesText NOTIFY resultChanged)
     /// True when active, not busy, and no duplicate files were found.
     Q_PROPERTY(bool empty READ empty NOTIFY resultChanged)
+    /// Current scan stage while busy: 0 = idle, 1 = index, 2 = partial hash, 3 = full hash.
+    Q_PROPERTY(int progressStage READ progressStage NOTIFY progressChanged)
+    Q_PROPERTY(qint64 progressProcessed READ progressProcessed NOTIFY progressChanged)
+    Q_PROPERTY(qint64 progressTotal READ progressTotal NOTIFY progressChanged)
+    Q_PROPERTY(qint64 progressBytesTotal READ progressBytesTotal NOTIFY progressChanged)
+    Q_PROPERTY(QString progressProcessedText READ progressProcessedText NOTIFY progressChanged)
+    Q_PROPERTY(QString progressTotalText READ progressTotalText NOTIFY progressChanged)
+    Q_PROPERTY(QString progressBytesText READ progressBytesText NOTIFY progressChanged)
+    Q_PROPERTY(QString progressTotalBytesText READ progressTotalBytesText NOTIFY progressChanged)
 
 public:
     enum Role {
@@ -66,6 +75,14 @@ public:
     QString groupCountText() const;
     QString wastedBytesText() const;
     bool empty() const;
+    int progressStage() const;
+    qint64 progressProcessed() const;
+    qint64 progressTotal() const;
+    qint64 progressBytesTotal() const;
+    QString progressProcessedText() const;
+    QString progressTotalText() const;
+    QString progressBytesText() const;
+    QString progressTotalBytesText() const;
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -83,6 +100,7 @@ signals:
     void activeChanged();
     void busyChanged();
     void resultChanged();
+    void progressChanged();
 
 private:
     struct Private;

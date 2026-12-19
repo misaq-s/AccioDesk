@@ -57,17 +57,23 @@ struct DuplicateProgress {
     int stage = 0;
     std::int64_t processed = 0;
     std::int64_t total = 0;
+    /// Byte progress during Stage 3 full hashing (0 in earlier stages).
+    std::int64_t bytesProcessed = 0;
+    std::int64_t bytesTotal = 0;
 };
 
 using ProgressCallback = std::function<void(const DuplicateProgress &)>;
+using GroupCallback = std::function<void(const DuplicateGroup &)>;
 
 /// Finds exact duplicate files using a 3-stage pipeline:
 ///   1. Group candidates by exact file size (streaming LargestFirst from the index).
-///   2. Hash the first 4 KiB + last 4 KiB (or full content directly for files <= 8 KiB).
-///   3. Stream full SHA-256 for surviving files larger than 8 KiB.
+///   2. Hash the first 4 KiB + middle 4 KiB + last 4 KiB (or full content directly for files <= 12 KiB).
+///   3. Stream full SHA-256 (smallest candidates first) for surviving files larger than 12 KiB.
+/// When @p onGroupFound is provided, each confirmed DuplicateGroup is reported as soon as it is verified.
 DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                                    const DuplicateScanOptions &options,
                                    const std::atomic<bool> &cancel,
-                                   const ProgressCallback &progress = {});
+                                   const ProgressCallback &progress = {},
+                                   const GroupCallback &onGroupFound = {});
 
 } // namespace accio::cleaner

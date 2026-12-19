@@ -7,7 +7,9 @@
 
 #include <QMetaObject>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -18,6 +20,19 @@
 
 namespace accio::ui {
 namespace {
+
+bool compareGroups(const cleaner::DuplicateGroup &a, const cleaner::DuplicateGroup &b)
+{
+    const std::int64_t wa = a.wastedBytes();
+    const std::int64_t wb = b.wastedBytes();
+    if (wa != wb)
+        return wa > wb;
+    if (a.fileSize != b.fileSize)
+        return a.fileSize > b.fileSize;
+    if (!a.files.empty() && !b.files.empty())
+        return a.files.front().id < b.files.front().id;
+    return a.files.size() > b.files.size();
+}
 
 QString toQString(const std::u16string &text)
 {
@@ -54,10 +69,12 @@ struct DuplicatesModel::Private {
     };
 
     // GUI thread only.
+    std::vector<cleaner::DuplicateGroup> groups;
     std::vector<RowItem> rows;
     std::unordered_map<core::VolumeId, LibraryController::VolumePresentation> volumes;
     int groupCount = 0;
     std::int64_t wastedBytes = 0;
+    cleaner::DuplicateProgress progress;
     bool busy = false;
     quint64 latest = 0;
     std::shared_ptr<std::atomic<bool>> currentCancel;
@@ -98,6 +115,15 @@ struct DuplicatesModel::Private {
         return true;
     }
 
+    bool clearProgress()
+    {
+        const bool changed = progress.stage != 0 || progress.processed != 0
+            || progress.total != 0 || progress.bytesProcessed != 0
+            || progress.bytesTotal != 0;
+        progress = {};
+        return changed;
+    }
+
     bool clearResultData(DuplicatesModel &m)
     {
         const bool hadRows = !rows.empty();
@@ -106,6 +132,7 @@ struct DuplicatesModel::Private {
             rows.clear();
             m.endResetModel();
         }
+        groups.clear();
         volumes.clear();
         const bool changed = hadRows || groupCount != 0 || wastedBytes != 0;
         groupCount = 0;
@@ -113,14 +140,45 @@ struct DuplicatesModel::Private {
         return changed;
     }
 
+    void rebuildRowsFromGroups(DuplicatesModel &m)
+    {
+        std::sort(groups.begin(), groups.end(), compareGroups);
+        std::size_t totalRows = 0;
+        std::int64_t totalWasted = 0;
+        for (const cleaner::DuplicateGroup &group : groups) {
+            totalRows += group.files.size();
+            totalWasted += group.wastedBytes();
+        }
+
+        m.beginResetModel();
+        rows.clear();
+        rows.reserve(totalRows);
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            const cleaner::DuplicateGroup &group = groups[g];
+            const int gIndex = int(g + 1);
+            const int gCount = int(group.files.size());
+            for (const core::EntryRow &entry : group.files)
+                rows.push_back({entry, gIndex, gCount});
+        }
+        volumes = m.m_controller ? m.m_controller->volumePresentationMap()
+                                 : std::unordered_map<core::VolumeId,
+                                                      LibraryController::VolumePresentation>{};
+        groupCount = int(groups.size());
+        wastedBytes = totalWasted;
+        m.endResetModel();
+    }
+
     void clearAndStop(DuplicatesModel &m, bool oldEmpty)
     {
         cancelCurrent();
         ++latest;
         const bool dataChangedNow = clearResultData(m);
+        const bool progressChangedNow = clearProgress();
         const bool busyChangedNow = setBusy(false);
         if (dataChangedNow || oldEmpty != m.empty())
             emit m.resultChanged();
+        if (progressChangedNow)
+            emit m.progressChanged();
         if (busyChangedNow)
             emit m.busyChanged();
     }
@@ -163,6 +221,8 @@ struct DuplicatesModel::Private {
         request.cancel = std::make_shared<std::atomic<bool>>(false);
         currentCancel = request.cancel;
 
+        const bool dataChangedNow = clearResultData(m);
+        const bool progressChangedNow = clearProgress();
         const bool busyChangedNow = setBusy(true);
         const bool emptyChangedNow = oldEmpty != m.empty();
         {
@@ -173,8 +233,10 @@ struct DuplicatesModel::Private {
             thread = std::thread([this, &m] { work(m); });
         wake.notify_one();
 
-        if (emptyChangedNow)
+        if (dataChangedNow || emptyChangedNow)
             emit m.resultChanged();
+        if (progressChangedNow)
+            emit m.progressChanged();
         if (busyChangedNow)
             emit m.busyChanged();
     }
@@ -192,12 +254,61 @@ struct DuplicatesModel::Private {
                 request = std::move(*pending);
                 pending.reset();
             }
+            const quint64 number = request.number;
+            auto lastProgressTime = std::chrono::steady_clock::time_point{};
+            int lastStage = 0;
+
+            auto batchGroups = std::make_shared<std::vector<cleaner::DuplicateGroup>>();
+            auto lastGroupTime = std::chrono::steady_clock::time_point{};
+            bool sentFirstGroup = false;
+
+            auto flushGroups = [&]() {
+                if (batchGroups->empty())
+                    return;
+                auto toSend = std::move(batchGroups);
+                batchGroups = std::make_shared<std::vector<cleaner::DuplicateGroup>>();
+                QMetaObject::invokeMethod(
+                    &m,
+                    [&m, number, toSend] {
+                        m.d->appendGroups(m, number, std::move(*toSend));
+                    },
+                    Qt::QueuedConnection);
+            };
+
+            auto onProgress = [&](const cleaner::DuplicateProgress &p) {
+                const auto now = std::chrono::steady_clock::now();
+                if (p.stage == lastStage
+                    && (now - lastProgressTime) < std::chrono::milliseconds(120)) {
+                    return;
+                }
+                lastStage = p.stage;
+                lastProgressTime = now;
+                QMetaObject::invokeMethod(
+                    &m, [&m, number, p] { m.d->applyProgress(m, number, p); },
+                    Qt::QueuedConnection);
+            };
+
+            auto onGroupFound = [&](const cleaner::DuplicateGroup &dg) {
+                batchGroups->push_back(dg);
+                const auto now = std::chrono::steady_clock::now();
+                if (!sentFirstGroup
+                    || (now - lastGroupTime) >= std::chrono::milliseconds(150)) {
+                    sentFirstGroup = true;
+                    lastGroupTime = now;
+                    flushGroups();
+                }
+            };
+
             auto result = std::make_shared<cleaner::DuplicateScanResult>();
-            if (reader && !request.cancel->load())
-                *result = cleaner::findDuplicates(*reader, request.options, *request.cancel);
+            if (reader && !request.cancel->load()) {
+                *result = cleaner::findDuplicates(*reader, request.options, *request.cancel,
+                                                  onProgress, onGroupFound);
+            }
             if (request.cancel->load())
                 result->cancelled = true;
-            const quint64 number = request.number;
+            else
+                flushGroups();
+
             QMetaObject::invokeMethod(
                 &m, [&m, number, result] { m.d->applyResult(m, number, std::move(*result)); },
                 Qt::QueuedConnection);
@@ -205,34 +316,38 @@ struct DuplicatesModel::Private {
         reader.reset();
     }
 
+    void applyProgress(DuplicatesModel &m, quint64 number, const cleaner::DuplicateProgress &p)
+    {
+        if (number != latest || !busy)
+            return;
+        progress = p;
+        emit m.progressChanged();
+    }
+
+    void appendGroups(DuplicatesModel &m, quint64 number,
+                      std::vector<cleaner::DuplicateGroup> newGroups)
+    {
+        if (number != latest || !busy || newGroups.empty())
+            return;
+        groups.insert(groups.end(), std::make_move_iterator(newGroups.begin()),
+                      std::make_move_iterator(newGroups.end()));
+        rebuildRowsFromGroups(m);
+        emit m.resultChanged();
+    }
+
     void applyResult(DuplicatesModel &m, quint64 number, cleaner::DuplicateScanResult result)
     {
         if (number != latest || result.cancelled)
             return;
 
-        std::size_t totalRows = 0;
-        for (const cleaner::DuplicateGroup &group : result.groups)
-            totalRows += group.files.size();
+        groups = std::move(result.groups);
+        rebuildRowsFromGroups(m);
 
-        m.beginResetModel();
-        rows.clear();
-        rows.reserve(totalRows);
-        for (std::size_t g = 0; g < result.groups.size(); ++g) {
-            cleaner::DuplicateGroup &group = result.groups[g];
-            const int gIndex = int(g + 1);
-            const int gCount = int(group.files.size());
-            for (core::EntryRow &entry : group.files)
-                rows.push_back({std::move(entry), gIndex, gCount});
-        }
-        volumes = m.m_controller ? m.m_controller->volumePresentationMap()
-                                 : std::unordered_map<core::VolumeId,
-                                                      LibraryController::VolumePresentation>{};
-        groupCount = int(result.groups.size());
-        wastedBytes = result.totalWastedBytes;
-        m.endResetModel();
-
+        const bool progressChangedNow = clearProgress();
         const bool busyChangedNow = setBusy(false);
         emit m.resultChanged();
+        if (progressChangedNow)
+            emit m.progressChanged();
         if (busyChangedNow)
             emit m.busyChanged();
     }
@@ -261,6 +376,8 @@ DuplicatesModel::DuplicatesModel(QObject *parent)
                              {SizeTextRole, DateTextRole, GroupKeyRole});
         }
         emit resultChanged();
+        if (d->busy)
+            emit progressChanged();
     });
 }
 
@@ -326,6 +443,50 @@ QString DuplicatesModel::wastedBytesText() const
 bool DuplicatesModel::empty() const
 {
     return m_active && !d->busy && d->rows.empty();
+}
+
+int DuplicatesModel::progressStage() const
+{
+    return d->progress.stage;
+}
+
+qint64 DuplicatesModel::progressProcessed() const
+{
+    return qint64(d->progress.processed);
+}
+
+qint64 DuplicatesModel::progressTotal() const
+{
+    return qint64(d->progress.total);
+}
+
+qint64 DuplicatesModel::progressBytesTotal() const
+{
+    return qint64(d->progress.bytesTotal);
+}
+
+QString DuplicatesModel::progressProcessedText() const
+{
+    return m_controller ? locale::formatCount(d->progress.processed, m_controller->language())
+                        : QString::number(d->progress.processed);
+}
+
+QString DuplicatesModel::progressTotalText() const
+{
+    return m_controller ? locale::formatCount(d->progress.total, m_controller->language())
+                        : QString::number(d->progress.total);
+}
+
+QString DuplicatesModel::progressBytesText() const
+{
+    return m_controller ? locale::formatSize(d->progress.bytesProcessed, m_controller->language())
+                        : QString::number(d->progress.bytesProcessed);
+}
+
+QString DuplicatesModel::progressTotalBytesText() const
+{
+    return m_controller ? locale::formatSize(d->progress.bytesTotal, m_controller->language())
+                        : QString::number(d->progress.bytesTotal);
 }
 
 int DuplicatesModel::rowCount(const QModelIndex &parent) const
@@ -415,9 +576,12 @@ void DuplicatesModel::stop()
     const bool oldEmpty = empty();
     d->cancelCurrent();
     ++d->latest;
+    const bool progressChangedNow = d->clearProgress();
     const bool busyChangedNow = d->setBusy(false);
     if (oldEmpty != empty())
         emit resultChanged();
+    if (progressChangedNow)
+        emit progressChanged();
     if (busyChangedNow)
         emit busyChanged();
 }

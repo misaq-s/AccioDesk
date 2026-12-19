@@ -400,6 +400,73 @@ private slots:
         QVERIFY(res.cancelled);
         QVERIFY(res.groups.empty());
     }
+
+    void streamsGroupsAndByteProgress()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        LocalTestLibrary lib;
+        // Two large duplicate pairs (20 KiB and 40 KiB, both > 12 KiB partial-hash threshold)
+        // plus two 30 KiB files with identical head/tail but differing middle (rejected in Stage 2).
+        const QByteArray small20k = makePattern(20 * 1024, 'S');
+        const QByteArray big40k = makePattern(40 * 1024, 'B');
+        QByteArray midA = makePattern(30 * 1024, 'M');
+        QByteArray midB = midA;
+        midB[15 * 1024] = 'X';
+
+        const QString s1 = writeBytes(dir, QStringLiteral("s1.mp4"), small20k);
+        const QString s2 = writeBytes(dir, QStringLiteral("s2.mp4"), small20k);
+        const QString b1 = writeBytes(dir, QStringLiteral("b1.mp4"), big40k);
+        const QString b2 = writeBytes(dir, QStringLiteral("b2.mp4"), big40k);
+        const QString m1 = writeBytes(dir, QStringLiteral("m1.mp4"), midA);
+        const QString m2 = writeBytes(dir, QStringLiteral("m2.mp4"), midB);
+        QVERIFY(!s1.isEmpty() && !s2.isEmpty() && !b1.isEmpty() && !b2.isEmpty()
+                && !m1.isEmpty() && !m2.isEmpty());
+
+        lib.addEntry(1, Category::Video, s1, small20k.size());
+        lib.addEntry(1, Category::Video, s2, small20k.size());
+        lib.addEntry(1, Category::Video, b1, big40k.size());
+        lib.addEntry(1, Category::Video, b2, big40k.size());
+        lib.addEntry(1, Category::Video, m1, midA.size());
+        lib.addEntry(1, Category::Video, m2, midB.size());
+
+        std::vector<cleaner::DuplicateGroup> streamed;
+        std::int64_t maxStage3TotalBytes = 0;
+        std::int64_t finalStage3Bytes = 0;
+        std::int64_t maxStage3Files = 0;
+
+        DuplicateScanOptions opts;
+        opts.category = Category::Video;
+        std::atomic<bool> cancel{false};
+        const DuplicateScanResult res = cleaner::findDuplicates(
+            lib, opts, cancel,
+            [&](const cleaner::DuplicateProgress &p) {
+                if (p.stage == 3) {
+                    maxStage3Files = std::max(maxStage3Files, p.total);
+                    maxStage3TotalBytes = std::max(maxStage3TotalBytes, p.bytesTotal);
+                    finalStage3Bytes = std::max(finalStage3Bytes, p.bytesProcessed);
+                }
+            },
+            [&](const cleaner::DuplicateGroup &dg) { streamed.push_back(dg); });
+
+        QVERIFY(!res.cancelled);
+        // Only the 4 truly matching files (2x20 KiB + 2x40 KiB = 120 KiB) should reach Stage 3;
+        // the middle-differing 30 KiB pair must be filtered out in Stage 2.
+        QCOMPARE(maxStage3Files, std::int64_t{4});
+        QCOMPARE(maxStage3TotalBytes, std::int64_t{120 * 1024});
+        QCOMPARE(finalStage3Bytes, std::int64_t{120 * 1024});
+
+        // Streamed groups arrive smallest-first (20 KiB then 40 KiB),
+        // while final result is sorted largest wastedBytes first (40 KiB then 20 KiB).
+        QCOMPARE(streamed.size(), std::size_t{2});
+        QCOMPARE(streamed[0].fileSize, std::int64_t{20 * 1024});
+        QCOMPARE(streamed[1].fileSize, std::int64_t{40 * 1024});
+
+        QCOMPARE(res.groups.size(), std::size_t{2});
+        QCOMPARE(res.groups[0].fileSize, std::int64_t{40 * 1024});
+        QCOMPARE(res.groups[1].fileSize, std::int64_t{20 * 1024});
+    }
 };
 
 QTEST_GUILESS_MAIN(TstDuplicateFinder)

@@ -226,6 +226,9 @@ void TstDuplicatesModel::deactivatingClearsAndStops()
     QTRY_VERIFY(!model.busy());
     QCOMPARE(model.count(), 2);
     QCOMPARE(model.groupCount(), 1);
+    QCOMPARE(model.progressStage(), 0);
+    QCOMPARE(model.progressTotal(), qint64(0));
+    QCOMPARE(model.progressBytesTotal(), qint64(0));
 
     model.setActive(false);
     QCOMPARE(model.active(), false);

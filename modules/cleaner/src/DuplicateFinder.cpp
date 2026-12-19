@@ -15,12 +15,24 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace accio::cleaner {
 namespace {
 
 constexpr int kViewChunkSize = 2048;
 constexpr qint64 kPartialChunkBytes = 4096;
-constexpr qint64 kFullHashChunkBytes = 65536;
+constexpr qint64 kPartialSmallThreshold = 3 * kPartialChunkBytes;
+constexpr qint64 kFullHashChunkBytes = 1024 * 1024;
+constexpr qint64 kProgressReportIntervalBytes = 4 * 1024 * 1024;
 
 bool isCancelled(const std::atomic<bool> &cancel) noexcept
 {
@@ -28,10 +40,25 @@ bool isCancelled(const std::atomic<bool> &cancel) noexcept
 }
 
 void reportProgress(const ProgressCallback &progress, int stage, std::int64_t processed,
-                    std::int64_t total)
+                    std::int64_t total, std::int64_t bytesProcessed = 0,
+                    std::int64_t bytesTotal = 0)
 {
     if (progress)
-        progress({stage, processed, total});
+        progress({stage, processed, total, bytesProcessed, bytesTotal});
+}
+
+bool isCloudPlaceholderOnDisk(const std::u16string &path)
+{
+#ifdef _WIN32
+    constexpr DWORD kCloudFlags =
+        FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    const DWORD attrs = GetFileAttributesW(reinterpret_cast<const wchar_t *>(path.c_str()));
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & kCloudFlags) != 0)
+        return true;
+#else
+    (void)path;
+#endif
+    return false;
 }
 
 bool readExact(QFile &file, char *buffer, qint64 count)
@@ -51,10 +78,20 @@ std::optional<QByteArray> computePartialHash(QFile &file, qint64 expectedSize)
     QCryptographicHash hasher(QCryptographicHash::Sha256);
     QByteArray buffer(kPartialChunkBytes, Qt::Uninitialized);
 
+    // Head 4 KiB.
     if (!readExact(file, buffer.data(), kPartialChunkBytes))
         return std::nullopt;
     hasher.addData(QByteArrayView(buffer));
 
+    // Middle 4 KiB.
+    const qint64 midOffset = (expectedSize - kPartialChunkBytes) / 2;
+    if (!file.seek(midOffset))
+        return std::nullopt;
+    if (!readExact(file, buffer.data(), kPartialChunkBytes))
+        return std::nullopt;
+    hasher.addData(QByteArrayView(buffer));
+
+    // Tail 4 KiB.
     if (!file.seek(expectedSize - kPartialChunkBytes))
         return std::nullopt;
     if (!readExact(file, buffer.data(), kPartialChunkBytes))
@@ -68,25 +105,37 @@ std::optional<QByteArray> computePartialHash(QFile &file, qint64 expectedSize)
 }
 
 std::optional<QByteArray> computeFullHash(QFile &file, qint64 expectedSize,
-                                          const std::atomic<bool> &cancel, bool &wasCancelled)
+                                          const std::atomic<bool> &cancel, bool &wasCancelled,
+                                          const std::function<void(qint64)> &onBytesRead = {})
 {
     wasCancelled = false;
     QCryptographicHash hasher(QCryptographicHash::Sha256);
-    QByteArray buffer(kFullHashChunkBytes, Qt::Uninitialized);
+    QByteArray buffer(static_cast<qsizetype>(std::min<qint64>(expectedSize, kFullHashChunkBytes)),
+                      Qt::Uninitialized);
 
     qint64 remaining = expectedSize;
+    qint64 sinceReport = 0;
     while (remaining > 0) {
         if (isCancelled(cancel)) {
             wasCancelled = true;
             return std::nullopt;
         }
-        const qint64 toRead = std::min<qint64>(remaining, kFullHashChunkBytes);
+        const qint64 toRead = std::min<qint64>(remaining, buffer.size());
         const qint64 n = file.read(buffer.data(), toRead);
         if (n <= 0)
             return std::nullopt;
         hasher.addData(QByteArrayView(buffer.constData(), static_cast<qsizetype>(n)));
         remaining -= n;
+        if (onBytesRead) {
+            sinceReport += n;
+            if (sinceReport >= kProgressReportIntervalBytes) {
+                onBytesRead(sinceReport);
+                sinceReport = 0;
+            }
+        }
     }
+    if (onBytesRead && sinceReport > 0)
+        onBytesRead(sinceReport);
 
     if (file.size() != expectedSize)
         return std::nullopt;
@@ -99,12 +148,23 @@ QString toQString(const std::u16string &text)
     return QString::fromUtf16(text.data(), static_cast<qsizetype>(text.size()));
 }
 
+void finalizeAndEmitGroup(std::vector<DuplicateGroup> &finalGroups, DuplicateGroup dg,
+                          const GroupCallback &onGroupFound)
+{
+    std::sort(dg.files.begin(), dg.files.end(),
+              [](const core::EntryRow &a, const core::EntryRow &b) { return a.id < b.id; });
+    if (onGroupFound)
+        onGroupFound(dg);
+    finalGroups.push_back(std::move(dg));
+}
+
 } // namespace
 
 DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                                    const DuplicateScanOptions &options,
                                    const std::atomic<bool> &cancel,
-                                   const ProgressCallback &progress)
+                                   const ProgressCallback &progress,
+                                   const GroupCallback &onGroupFound)
 {
     DuplicateScanResult result;
 
@@ -188,11 +248,12 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
     if (sizeGroups.empty())
         return result;
 
-    // Stage 2: partial hash (first 4 KiB + last 4 KiB), or full hash directly for files <= 8 KiB.
+    // Stage 2: partial hash (first + middle + last 4 KiB), or full hash directly for files <= 12 KiB.
     std::int64_t stage2Total = 0;
     for (const auto &group : sizeGroups)
         stage2Total += static_cast<std::int64_t>(group.size());
     std::int64_t stage2Processed = 0;
+    reportProgress(progress, 2, 0, stage2Total);
 
     std::vector<DuplicateGroup> finalGroups;
     struct Stage3Candidate {
@@ -203,7 +264,7 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
 
     for (auto &group : sizeGroups) {
         const std::int64_t groupSize = group.front().size;
-        const bool isSmall = groupSize <= (2 * kPartialChunkBytes);
+        const bool isSmall = groupSize <= kPartialSmallThreshold;
         std::map<QByteArray, std::vector<core::EntryRow>> byHash;
 
         for (core::EntryRow &row : group) {
@@ -213,7 +274,7 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
             }
 
             const std::u16string path = reader.fullPath(row.id);
-            if (path.empty()) {
+            if (path.empty() || (options.skipOnlineOnly && isCloudPlaceholderOnDisk(path))) {
                 ++result.skippedUnreadable;
                 ++stage2Processed;
                 reportProgress(progress, 2, stage2Processed, stage2Total);
@@ -257,7 +318,7 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                 dg.fileSize = groupSize;
                 dg.contentHashHex = hashBytes.toHex().toStdString();
                 dg.files = std::move(entries);
-                finalGroups.push_back(std::move(dg));
+                finalizeAndEmitGroup(finalGroups, std::move(dg), onGroupFound);
             } else {
                 stage3Candidates.push_back({groupSize, std::move(entries)});
             }
@@ -265,10 +326,24 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
     }
 
     // Stage 3: full streaming SHA-256 for large candidates surviving Stage 2.
+    // Process smallest candidates first so quick duplicates appear right away while
+    // multi-GB files stream in with live byte progress.
+    std::sort(stage3Candidates.begin(), stage3Candidates.end(),
+              [](const Stage3Candidate &a, const Stage3Candidate &b) {
+                  return a.fileSize < b.fileSize;
+              });
+
     std::int64_t stage3Total = 0;
-    for (const auto &candidate : stage3Candidates)
-        stage3Total += static_cast<std::int64_t>(candidate.files.size());
+    std::int64_t stage3TotalBytes = 0;
+    for (const auto &candidate : stage3Candidates) {
+        const auto count = static_cast<std::int64_t>(candidate.files.size());
+        stage3Total += count;
+        stage3TotalBytes += count * candidate.fileSize;
+    }
     std::int64_t stage3Processed = 0;
+    std::int64_t stage3BytesDone = 0;
+    if (stage3Total > 0)
+        reportProgress(progress, 3, 0, stage3Total, 0, stage3TotalBytes);
 
     for (auto &candidate : stage3Candidates) {
         std::map<QByteArray, std::vector<core::EntryRow>> byFullHash;
@@ -279,11 +354,14 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                 return result;
             }
 
+            const std::int64_t bytesBeforeFile = stage3BytesDone;
             const std::u16string path = reader.fullPath(row.id);
-            if (path.empty()) {
+            if (path.empty() || (options.skipOnlineOnly && isCloudPlaceholderOnDisk(path))) {
                 ++result.skippedUnreadable;
                 ++stage3Processed;
-                reportProgress(progress, 3, stage3Processed, stage3Total);
+                stage3BytesDone = bytesBeforeFile + candidate.fileSize;
+                reportProgress(progress, 3, stage3Processed, stage3Total, stage3BytesDone,
+                               stage3TotalBytes);
                 continue;
             }
 
@@ -291,13 +369,20 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
             if (!file.open(QIODevice::ReadOnly) || file.size() != candidate.fileSize) {
                 ++result.skippedUnreadable;
                 ++stage3Processed;
-                reportProgress(progress, 3, stage3Processed, stage3Total);
+                stage3BytesDone = bytesBeforeFile + candidate.fileSize;
+                reportProgress(progress, 3, stage3Processed, stage3Total, stage3BytesDone,
+                               stage3TotalBytes);
                 continue;
             }
 
             bool wasCancelled = false;
-            const std::optional<QByteArray> digest =
-                computeFullHash(file, candidate.fileSize, cancel, wasCancelled);
+            const std::optional<QByteArray> digest = computeFullHash(
+                file, candidate.fileSize, cancel, wasCancelled,
+                [&](qint64 chunkBytes) {
+                    stage3BytesDone += chunkBytes;
+                    reportProgress(progress, 3, stage3Processed, stage3Total, stage3BytesDone,
+                                   stage3TotalBytes);
+                });
             if (wasCancelled) {
                 result.cancelled = true;
                 return result;
@@ -309,7 +394,9 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                 byFullHash[*digest].push_back(std::move(row));
 
             ++stage3Processed;
-            reportProgress(progress, 3, stage3Processed, stage3Total);
+            stage3BytesDone = bytesBeforeFile + candidate.fileSize;
+            reportProgress(progress, 3, stage3Processed, stage3Total, stage3BytesDone,
+                           stage3TotalBytes);
         }
 
         for (auto &[hashBytes, entries] : byFullHash) {
@@ -319,16 +406,11 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
             dg.fileSize = candidate.fileSize;
             dg.contentHashHex = hashBytes.toHex().toStdString();
             dg.files = std::move(entries);
-            finalGroups.push_back(std::move(dg));
+            finalizeAndEmitGroup(finalGroups, std::move(dg), onGroupFound);
         }
     }
 
     // Finalize ordering and totals.
-    for (DuplicateGroup &dg : finalGroups) {
-        std::sort(dg.files.begin(), dg.files.end(),
-                  [](const core::EntryRow &a, const core::EntryRow &b) { return a.id < b.id; });
-    }
-
     std::sort(finalGroups.begin(), finalGroups.end(),
               [](const DuplicateGroup &a, const DuplicateGroup &b) {
                   const std::int64_t wa = a.wastedBytes();

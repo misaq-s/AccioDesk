@@ -70,6 +70,24 @@ Item {
         page.showOutcome(LibraryController.showEntryInFolder(id), id)
     }
 
+    function duplicateProgressText(): string {
+        if (duplicates.progressStage === 1 && duplicates.progressTotal > 0)
+            return qsTr("Scanning library… %1 / %2").arg(duplicates.progressProcessedText).arg(duplicates.progressTotalText)
+        if (duplicates.progressStage === 2 && duplicates.progressTotal > 0)
+            return qsTr("Comparing files… %1 / %2").arg(duplicates.progressProcessedText).arg(duplicates.progressTotalText)
+        if (duplicates.progressStage === 3 && duplicates.progressTotal > 0) {
+            if (duplicates.progressBytesTotal > 0) {
+                return qsTr("Verifying files… %1 / %2 (%3 / %4)")
+                    .arg(duplicates.progressProcessedText)
+                    .arg(duplicates.progressTotalText)
+                    .arg(duplicates.progressBytesText)
+                    .arg(duplicates.progressTotalBytesText)
+            }
+            return qsTr("Verifying files… %1 / %2").arg(duplicates.progressProcessedText).arg(duplicates.progressTotalText)
+        }
+        return qsTr("Checking for duplicates…")
+    }
+
     Component.onCompleted: {
         if (page.viewKey === "image")
             browser.viewMode = "grid"
@@ -142,8 +160,11 @@ Item {
             AText {
                 Layout.fillWidth: true
                 text: page.showDuplicates
-                      ? (duplicates.busy ? qsTr("Checking…")
-                                         : qsTr("%1 duplicate files").arg(duplicates.countText))
+                      ? (duplicates.busy
+                         ? (duplicates.count > 0
+                            ? qsTr("Checking… %1 found").arg(duplicates.countText)
+                            : qsTr("Checking…"))
+                         : qsTr("%1 duplicate files").arg(duplicates.countText))
                       : (page.viewKey === "folder"
                          ? qsTr("%1 folders").arg(files.countText)
                          : qsTr("%1 files").arg(files.countText))
@@ -174,7 +195,7 @@ Item {
             trailingStatusText: !page.showDuplicates
                                 ? ""
                                 : (duplicates.busy
-                                   ? qsTr("Checking for duplicates…")
+                                   ? page.duplicateProgressText()
                                    : (duplicates.groupCount > 0
                                       ? qsTr("%1 groups · %2 can be freed").arg(duplicates.groupCountText).arg(duplicates.wastedBytesText)
                                       : ""))
@@ -194,12 +215,20 @@ Item {
                                  ? qsTr("AccioDesk is still looking for files.")
                                  : qsTr("Start from the Home page to build your library."))
                               : "")
-            toolbarExtra: ChoiceChip {
-                visible: page.viewKey !== "folder" && page.viewKey !== "recent"
-                text: qsTr("Duplicates")
-                checked: page.showDuplicates
-                onClicked: page.showDuplicates = !page.showDuplicates
-            }
+            toolbarExtra: [
+                ChoiceChip {
+                    visible: page.viewKey !== "folder" && page.viewKey !== "recent"
+                    text: qsTr("Duplicates")
+                    checked: page.showDuplicates
+                    onClicked: page.showDuplicates = !page.showDuplicates
+                },
+                ChoiceChip {
+                    visible: page.showDuplicates && duplicates.busy
+                    text: qsTr("Stop")
+                    checked: false
+                    onClicked: duplicates.stop()
+                }
+            ]
             onSortOrderSelected: order => {
                 if (files.sortOrder !== order)
                     files.sortOrder = order

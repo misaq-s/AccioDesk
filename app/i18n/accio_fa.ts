@@ -520,6 +520,30 @@
         <source>No duplicate files found in this category.</source>
         <translation>هیچ فایل تکراری در این دسته‌بندی پیدا نشد.</translation>
     </message>
+    <message>
+        <source>Checking… %1 found</source>
+        <translation>در حال بررسی… %1 مورد پیدا شد</translation>
+    </message>
+    <message>
+        <source>Scanning library… %1 / %2</source>
+        <translation>در حال بررسی کتابخانه… %1 از %2</translation>
+    </message>
+    <message>
+        <source>Comparing files… %1 / %2</source>
+        <translation>در حال مقایسه فایل‌ها… %1 از %2</translation>
+    </message>
+    <message>
+        <source>Verifying files… %1 / %2 (%3 / %4)</source>
+        <translation>در حال تطبیق فایل‌ها… %1 از %2 (%3 از %4)</translation>
+    </message>
+    <message>
+        <source>Verifying files… %1 / %2</source>
+        <translation>در حال تطبیق فایل‌ها… %1 از %2</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>توقف</translation>
+    </message>
 </context>
 <context>
     <name>ProgramDialog</name>
