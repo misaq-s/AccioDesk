@@ -266,6 +266,8 @@ int main(int argc, char *argv[])
     services.journalSync = &journalSync;
     services.coalescer = &changeCoalescer;
     services.makeReader = [indexFile] { return accio::index::IndexStore::openReader(indexFile); };
+    services.hashCachePath =
+        QDir::toNativeSeparators(QDir(dataDir).filePath(QStringLiteral("hashes.db"))).toStdU16String();
     services.openFile = [](const std::u16string &path) {
         return toOutcome(accio::platform::openWithDefaultApp(std::filesystem::path(path)));
     };

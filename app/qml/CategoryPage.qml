@@ -197,7 +197,9 @@ Item {
                                 : (duplicates.busy
                                    ? page.duplicateProgressText()
                                    : (duplicates.groupCount > 0
-                                      ? qsTr("%1 groups · %2 can be freed").arg(duplicates.groupCountText).arg(duplicates.wastedBytesText)
+                                      ? (duplicates.verifiedExact
+                                         ? qsTr("%1 groups · %2 can be freed · Verified").arg(duplicates.groupCountText).arg(duplicates.wastedBytesText)
+                                         : qsTr("%1 groups · %2 can be freed · Fast match").arg(duplicates.groupCountText).arg(duplicates.wastedBytesText))
                                       : ""))
             currentFolderPath: browser.currentEntryId > 0
                                ? LibraryController.entryFolder(browser.currentEntryId)
@@ -221,6 +223,12 @@ Item {
                     text: qsTr("Duplicates")
                     checked: page.showDuplicates
                     onClicked: page.showDuplicates = !page.showDuplicates
+                },
+                ChoiceChip {
+                    visible: page.showDuplicates
+                    text: qsTr("Exact verify")
+                    checked: duplicates.exactMode
+                    onClicked: duplicates.exactMode = !duplicates.exactMode
                 },
                 ChoiceChip {
                     visible: page.showDuplicates && duplicates.busy

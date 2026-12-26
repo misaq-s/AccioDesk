@@ -74,6 +74,7 @@ struct DuplicatesModel::Private {
     std::unordered_map<core::VolumeId, LibraryController::VolumePresentation> volumes;
     int groupCount = 0;
     std::int64_t wastedBytes = 0;
+    bool allGroupsExact = true;
     cleaner::DuplicateProgress progress;
     bool busy = false;
     quint64 latest = 0;
@@ -134,9 +135,11 @@ struct DuplicatesModel::Private {
         }
         groups.clear();
         volumes.clear();
-        const bool changed = hadRows || groupCount != 0 || wastedBytes != 0;
+        const bool changed = hadRows || groupCount != 0 || wastedBytes != 0
+            || allGroupsExact != m.m_exactMode;
         groupCount = 0;
         wastedBytes = 0;
+        allGroupsExact = m.m_exactMode;
         return changed;
     }
 
@@ -145,9 +148,12 @@ struct DuplicatesModel::Private {
         std::sort(groups.begin(), groups.end(), compareGroups);
         std::size_t totalRows = 0;
         std::int64_t totalWasted = 0;
+        bool exactAll = groups.empty() ? m.m_exactMode : true;
         for (const cleaner::DuplicateGroup &group : groups) {
             totalRows += group.files.size();
             totalWasted += group.wastedBytes();
+            if (!group.exactVerified)
+                exactAll = false;
         }
 
         m.beginResetModel();
@@ -165,6 +171,7 @@ struct DuplicatesModel::Private {
                                                       LibraryController::VolumePresentation>{};
         groupCount = int(groups.size());
         wastedBytes = totalWasted;
+        allGroupsExact = exactAll;
         m.endResetModel();
     }
 
@@ -198,6 +205,9 @@ struct DuplicatesModel::Private {
 
         cleaner::DuplicateScanOptions options;
         options.category = category;
+        options.mode = m.m_exactMode ? cleaner::DuplicateScanMode::Exact
+                                     : cleaner::DuplicateScanMode::Fast;
+        options.hashCachePath = m.m_controller->services().hashCachePath;
         const auto volumeMap = m.m_controller->volumePresentationMap();
         if (!volumeMap.empty()) {
             for (const auto &[volumeId, presentation] : volumeMap) {
@@ -405,6 +415,26 @@ void DuplicatesModel::setActive(bool value)
         d->schedule(*this, oldEmpty);
     else
         d->clearAndStop(*this, oldEmpty);
+}
+
+void DuplicatesModel::setExactMode(bool exact)
+{
+    if (exact == m_exactMode)
+        return;
+    const bool oldEmpty = empty();
+    m_exactMode = exact;
+    emit exactModeChanged();
+    if (m_active) {
+        d->schedule(*this, oldEmpty);
+    } else if (d->rows.empty() && d->allGroupsExact != m_exactMode) {
+        d->allGroupsExact = m_exactMode;
+        emit resultChanged();
+    }
+}
+
+bool DuplicatesModel::verifiedExact() const
+{
+    return d->allGroupsExact;
 }
 
 bool DuplicatesModel::busy() const

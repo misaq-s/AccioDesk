@@ -37,3 +37,8 @@ Third-Party Components and Notices
 5. SQLite
    AccioDesk uses SQLite (including FTS5) via Qt's SQLite driver.
    SQLite is dedicated to the Public Domain (https://www.sqlite.org/copyright.html).
+
+6. xxHash (XXH3)
+   File: third_party/xxhash/xxhash.h
+   Copyright (c) 2012-2021 Yann Collet (https://xxhash.com/)
+   License: BSD 2-Clause License (third_party/xxhash/LICENSE)

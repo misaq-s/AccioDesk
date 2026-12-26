@@ -30,6 +30,8 @@ QString resourcePathForKey(const QString &key)
         return QStringLiteral(":/licenses/Vazirmatn-OFL.txt");
     if (key == QLatin1String("phosphor"))
         return QStringLiteral(":/licenses/Phosphor-LICENSE.txt");
+    if (key == QLatin1String("xxhash"))
+        return QStringLiteral(":/licenses/xxHash-LICENSE.txt");
     return {};
 }
 

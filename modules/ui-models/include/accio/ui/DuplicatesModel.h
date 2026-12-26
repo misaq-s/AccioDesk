@@ -24,6 +24,10 @@ class DuplicatesModel : public QAbstractListModel
     Q_PROPERTY(QString viewKey READ viewKey WRITE setViewKey NOTIFY viewKeyChanged)
     /// Scanning runs only while active is true. Setting false cancels and clears all rows.
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    /// When false (default), uses Fast 10-point XXH3-128 fingerprinting; when true, verifies every byte.
+    Q_PROPERTY(bool exactMode READ exactMode WRITE setExactMode NOTIFY exactModeChanged)
+    /// True when every returned group is 100% byte-verified (always true for files <= 512 KiB or exactMode).
+    Q_PROPERTY(bool verifiedExact READ verifiedExact NOTIFY resultChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(int count READ count NOTIFY resultChanged)
     Q_PROPERTY(QString countText READ countText NOTIFY resultChanged)
@@ -68,6 +72,9 @@ public:
     void setViewKey(const QString &key);
     bool active() const { return m_active; }
     void setActive(bool active);
+    bool exactMode() const { return m_exactMode; }
+    void setExactMode(bool exact);
+    bool verifiedExact() const;
     bool busy() const;
     int count() const;
     QString countText() const;
@@ -98,6 +105,7 @@ public:
 signals:
     void viewKeyChanged();
     void activeChanged();
+    void exactModeChanged();
     void busyChanged();
     void resultChanged();
     void progressChanged();
@@ -108,6 +116,7 @@ private:
     LibraryController *m_controller = nullptr;
     QString m_viewKey;
     bool m_active = false;
+    bool m_exactMode = false;
     std::unique_ptr<Private> d;
 };
 

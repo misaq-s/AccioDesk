@@ -428,6 +428,17 @@ Item {
                             actionAccessibleName: qsTr("View Third-Party Notices for SQLite")
                             dialogTitle: qsTr("Third-Party Notices")
                             documentKey: "notice"
+                            showDivider: true
+                            onOpenRequested: (title, key) => licenseDialog.openDocument(title, key)
+                        }
+                        NoticeRow {
+                            componentName: qsTr("xxHash")
+                            licenseLabel: qsTr("BSD-2-Clause")
+                            summary: qsTr("Fast non-cryptographic hash algorithm (XXH3) by Yann Collet.")
+                            actionText: qsTr("View license")
+                            actionAccessibleName: qsTr("View xxHash license")
+                            dialogTitle: qsTr("xxHash License (BSD-2-Clause)")
+                            documentKey: "xxhash"
                             showDivider: false
                             onOpenRequested: (title, key) => licenseDialog.openDocument(title, key)
                         }

@@ -67,6 +67,7 @@ struct Env {
         s.policy = &policy;
         const std::u16string root16 = rootPath16();
         s.roots = {ui::ScanRoot{std::filesystem::path(root16), volume(root16, 1)}};
+        s.hashCachePath = QDir::toNativeSeparators(dir.filePath(QStringLiteral("hashes.db"))).toStdU16String();
         return std::make_unique<LibraryController>(s, prefs);
     }
 
@@ -97,6 +98,7 @@ private slots:
     void activatingFindsDuplicatesAndExposesRoles();
     void deactivatingClearsAndStops();
     void folderViewKeyReturnsEmpty();
+    void exactModeDefaultsFalseAndTogglesVerification();
 };
 
 void TstDuplicatesModel::initTestCase()
@@ -261,6 +263,52 @@ void TstDuplicatesModel::folderViewKeyReturnsEmpty()
     QCOMPARE(model.groupCount(), 0);
     QCOMPARE(model.busy(), false);
     QCOMPARE(model.empty(), true);
+}
+
+void TstDuplicatesModel::exactModeDefaultsFalseAndTogglesVerification()
+{
+    Env env;
+    QVERIFY(env.dir.isValid());
+    const QByteArray smallPayload(100, 'S');
+    const QByteArray largePayload(600 * 1024, 'L');
+    writeFile(env.dir.filePath(QStringLiteral("s1.jpg")), smallPayload);
+    writeFile(env.dir.filePath(QStringLiteral("s2.jpg")), smallPayload);
+    writeFile(env.dir.filePath(QStringLiteral("v1.mp4")), largePayload);
+    writeFile(env.dir.filePath(QStringLiteral("v2.mp4")), largePayload);
+    env.seed({
+        test::rec::file(u"s1.jpg", 2, Category::Image, smallPayload.size(), 1000),
+        test::rec::file(u"s2.jpg", 3, Category::Image, smallPayload.size(), 1000),
+        test::rec::file(u"v1.mp4", 4, Category::Video, largePayload.size(), 2000),
+        test::rec::file(u"v2.mp4", 5, Category::Video, largePayload.size(), 2000),
+    });
+
+    auto controller = env.controller();
+    InstanceGuard guard(controller.get());
+    DuplicatesModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+    QCOMPARE(model.exactMode(), false);
+
+    // Small files (<= 512 KiB) are always exact-verified even in Fast mode.
+    model.setViewKey(QStringLiteral("image"));
+    model.setActive(true);
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.groupCount(), 1);
+    QCOMPARE(model.verifiedExact(), true);
+
+    // Large files (> 512 KiB) report Fast match (verifiedExact == false) until exactMode is toggled on.
+    model.setViewKey(QStringLiteral("video"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.groupCount(), 1);
+    QCOMPARE(model.verifiedExact(), false);
+
+    QSignalSpy exactSpy(&model, &DuplicatesModel::exactModeChanged);
+    model.setExactMode(true);
+    QCOMPARE(exactSpy.count(), 1);
+    QCOMPARE(model.exactMode(), true);
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.groupCount(), 1);
+    QCOMPARE(model.verifiedExact(), true);
 }
 
 QTEST_GUILESS_MAIN(TstDuplicatesModel)

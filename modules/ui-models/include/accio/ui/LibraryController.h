@@ -107,6 +107,8 @@ public:
         core::IChangeSource *changeSource = nullptr;
         core::IChangeCoalescer *coalescer = nullptr;
         core::IJournalSync *journalSync = nullptr;
+        /// Persistent SQLite cache for duplicate file hashes (empty = in-memory only).
+        std::u16string hashCachePath;
     };
 
     /// \p preferences must outlive the controller.

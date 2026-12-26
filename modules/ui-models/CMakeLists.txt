@@ -19,6 +19,8 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/app/fonts/Vazirmatn-OFL.txt"
     PROPERTIES QT_RESOURCE_ALIAS "Vazirmatn-OFL.txt")
 set_source_files_properties("${CMAKE_SOURCE_DIR}/app/fonts/Phosphor-LICENSE.txt"
     PROPERTIES QT_RESOURCE_ALIAS "Phosphor-LICENSE.txt")
+set_source_files_properties("${CMAKE_SOURCE_DIR}/third_party/xxhash/LICENSE"
+    PROPERTIES QT_RESOURCE_ALIAS "xxHash-LICENSE.txt")
 qt_add_resources(accio_ui_models "licenses"
     PREFIX "/licenses"
     BASE "${CMAKE_SOURCE_DIR}"
@@ -27,6 +29,7 @@ qt_add_resources(accio_ui_models "licenses"
         "${CMAKE_SOURCE_DIR}/NOTICE"
         "${CMAKE_SOURCE_DIR}/app/fonts/Inter-LICENSE.txt"
         "${CMAKE_SOURCE_DIR}/app/fonts/Vazirmatn-OFL.txt"
-        "${CMAKE_SOURCE_DIR}/app/fonts/Phosphor-LICENSE.txt")
+        "${CMAKE_SOURCE_DIR}/app/fonts/Phosphor-LICENSE.txt"
+        "${CMAKE_SOURCE_DIR}/third_party/xxhash/LICENSE")
 
 accio_set_warnings(accio_ui_models QML_GENERATED)

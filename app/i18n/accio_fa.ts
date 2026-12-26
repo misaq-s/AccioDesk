@@ -237,6 +237,26 @@
         <source>View Third-Party Notices for SQLite</source>
         <translation>مشاهده اطلاعیه‌های شخص ثالث برای SQLite</translation>
     </message>
+    <message>
+        <source>xxHash</source>
+        <translation>xxHash</translation>
+    </message>
+    <message>
+        <source>BSD-2-Clause</source>
+        <translation>BSD-2-Clause</translation>
+    </message>
+    <message>
+        <source>Fast non-cryptographic hash algorithm (XXH3) by Yann Collet.</source>
+        <translation>الگوریتم هش سریع غیررمزنگاری‌شده (XXH3) اثر Yann Collet.</translation>
+    </message>
+    <message>
+        <source>View xxHash license</source>
+        <translation>مشاهده مجوز xxHash</translation>
+    </message>
+    <message>
+        <source>xxHash License (BSD-2-Clause)</source>
+        <translation>مجوز xxHash (BSD-2-Clause)</translation>
+    </message>
 </context>
 <context>
     <name>LicenseDialog</name>
@@ -539,6 +559,18 @@
     <message>
         <source>Verifying files… %1 / %2</source>
         <translation>در حال تطبیق فایل‌ها… %1 از %2</translation>
+    </message>
+    <message>
+        <source>%1 groups · %2 can be freed · Verified</source>
+        <translation>%1 گروه · %2 قابل آزادسازی · تأیید دقیق</translation>
+    </message>
+    <message>
+        <source>%1 groups · %2 can be freed · Fast match</source>
+        <translation>%1 گروه · %2 قابل آزادسازی · تطبیق سریع</translation>
+    </message>
+    <message>
+        <source>Exact verify</source>
+        <translation>بررسی دقیق</translation>
     </message>
     <message>
         <source>Stop</source>
