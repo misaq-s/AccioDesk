@@ -1,7 +1,7 @@
 ﻿param(
     [string]$BuildDir = "build-agent\msvc-release",
     [string]$QtDir = "",
-    [string]$Version = "0.1.1-alpha",
+    [string]$Version = "0.2.0-alpha",
     [string]$OutDir = "build-agent\release-out",
     [switch]$SkipSmoke
 )
@@ -116,6 +116,10 @@ foreach ($licName in @("Inter-LICENSE.txt", "Vazirmatn-OFL.txt", "Phosphor-LICEN
     if (Test-Path $srcLic) {
         Copy-Item -Path $srcLic -Destination (Join-Path $LicensesDir $licName) -Force
     }
+}
+$xxHashLic = Join-Path $RepoRoot "third_party\xxhash\LICENSE"
+if (Test-Path $xxHashLic) {
+    Copy-Item -Path $xxHashLic -Destination (Join-Path $LicensesDir "xxHash-LICENSE.txt") -Force
 }
 
 $PortableReadme = @"

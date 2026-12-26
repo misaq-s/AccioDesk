@@ -5,13 +5,15 @@ All notable changes to AccioDesk will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0-alpha] - 2026-12-26
 
 ### Added
 
+- **Fast duplicate finder per category (`cleaner`):** Added the standalone `modules/cleaner` module and a **Duplicates** toggle on category pages powered by XXH3-128 (`xxHash` v0.8.3). Uses a fast 10-point fingerprint (64 KiB head + 8 evenly-spaced 32 KiB interior windows + 64 KiB tail = 384 KiB) by default for files over 512 KiB (always full-hashed for files ≤ 512 KiB), plus an optional **Exact verify** chip for full byte-by-byte verification with live GB progress and **Stop**. Includes incremental group streaming, a persistent SQLite WAL hash cache (`hashes.db`), per-volume parallel Win32 I/O (`FILE_FLAG_RANDOM_ACCESS` / `FILE_FLAG_SEQUENTIAL_SCAN`), live cloud-placeholder protection, NTFS hardlink deduplication, and full Persian translations.
+- **Home Folders tile & recursive folder sizes:** Replaced the Home **Recent** tile with a **Folders** tile, computed cycle-safe bottom-up recursive folder sizes in `core-index` with live incremental ancestor delta propagation (without double-counting total library size), and enabled folder size display and largest-first sorting across lists and **PeekInspector**.
 - **Folders in search results (`C9`):** Added `SearchSpec::includeFolders` so non-root folders appear alongside files in search results, added a **Folders** filter chip with match counts on the Search page, folder icons and folder-aware **PeekInspector** metadata and actions (**Open folder** / **Show in parent folder**), and updated Persian translations.
 - **Smart keyword search & relevance sorting:** Added **Best match** relevance ranking as the default sort mode on the Search page, plus automatic fallback search when exact matching returns no results: filename separator splitting (`_`, `-`, `.`), Persian/English keyboard layout swap (for example `sghl` ↔ `سلام`), and relaxed multi-word partial keyword matching ranked by matched keyword count.
-- **In-app About & open-source licenses screen:** Added bundled offline license documents (`LICENSE`, `NOTICE`, and bundled font licenses) with a scrollable modal viewer in Settings and complete Persian translations.
+- **In-app About & open-source licenses screen:** Added bundled offline license documents (`LICENSE`, `NOTICE`, bundled font licenses, and `xxHash` BSD-2-Clause license) with a scrollable modal viewer in Settings and complete Persian translations.
 
 ### Fixed
 

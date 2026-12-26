@@ -35,12 +35,13 @@ AccioDesk is a lightweight, offline desktop file manager built with Qt 6, C++20,
 
 ## Key Capabilities
 
-- **By-type virtual library across drives:** Organizes Documents, Photos, Videos, Audio, Archives, Programs, and Other files across connected volumes, with dedicated Home, Category, Search, Space, Drives, and Settings views.
-- **Fast read-only Windows scanning:** Enumerates volumes directly with `FileIdExtdDirectoryInfo` and falls back cleanly on exFAT and other filesystems without modifying user files.
-- **SQLite WAL + FTS5 trigram search:** Instant substring and trigram search with Unicode normalization, Persian/Arabic character folding, locale-aware sorting, and bidirectional (bidi) control character spoofing protection.
+- **By-type virtual library across drives:** Organizes Documents, Photos, Videos, Audio, Archives, Programs, Other files, and a **Folders** tile with recursive folder sizes across connected volumes, with dedicated Home, Category, Search, Space, Drives, and Settings views.
+- **Fast read-only Windows scanning:** Enumerates volumes directly with `FileIdExtdDirectoryInfo` and falls back cleanly on exFAT and other filesystems without modifying user files. Explicit rescans use bulk-load mode and support instant cancellation.
+- **Smart SQLite WAL + FTS5 trigram search:** Instant substring and trigram search with Unicode normalization, Persian/Arabic character folding, locale-aware sorting, bidirectional (bidi) control character spoofing protection, **Folders** results, **Best match** relevance sorting, filename separator splitting, Persian/English keyboard layout swap (`sghl` ↔ `سلام`), and relaxed multi-word fallback matching.
+- **Fast duplicate finder per category (`cleaner`):** Two-mode XXH3-128 duplicate detection combining a fast 10-point fingerprint (384 KiB sampled for files > 512 KiB; full read for smaller files) with optional byte-by-byte **Exact verify**, incremental group streaming, a persistent SQLite WAL hash cache (`hashes.db`), per-volume parallel Win32 I/O, live cloud-placeholder protection, and NTFS hardlink deduplication.
 - **Live watching & non-admin offline catch-up:** Real-time filesystem monitoring via `ReadDirectoryChangesW` (IOCP), paired with unprivileged offline catch-up using NTFS USN Journal v3 and exFAT folder-mtime diffing.
 - **Unplugged-drive safety:** Remembers volume identity so disconnecting a removable drive does not wipe its indexed metadata; explicit removal is handled safely in the UI.
-- **Warm Card UI (Dark & Light, EN & FA):** Built with QML using Jade and Warm color schemes, full English (LTR) and Persian (RTL via `LayoutMirroring`) support, keyboard focus rings, accessibility labels, scaled photo thumbnails, and bundled fonts (Inter / "Accio Inter", Vazirmatn, and Phosphor Icons).
+- **Warm Card UI (Dark & Light, EN & FA):** Built with QML using Jade and Warm color schemes, full English (LTR) and Persian (RTL via `LayoutMirroring`) support, keyboard focus rings, accessibility labels, scaled photo thumbnails, an offline **About & open-source licenses** viewer in Settings, and bundled fonts (Inter / "Accio Inter", Vazirmatn, and Phosphor Icons).
 - **Strict zero-network guarantee:** AccioDesk makes zero network requests. Automated `module_boundaries` tests reject any Qt Network or socket header in modules.
 
 ---
@@ -104,6 +105,7 @@ app/                       application composition root (main.cpp), QML pages (q
   theme/                   QML module AccioDesk.Theme (Theme singleton and design tokens)
   controls/                QML module AccioDesk.Controls (navigation panel, chips, text, icons)
 tests/<module>/tst_*.cpp   one Qt Test executable per file; tests/support/ holds shared fakes
+third_party/               vendored third-party headers and licenses (xxHash v0.8.3)
 tools/                     build.bat, test.bat, env.bat, check-module-boundaries.cmake,
                            run-qmllint.cmake, check-qml-theme.cmake, rename-font-family.js
 bench/                     benchmarks
@@ -123,6 +125,7 @@ bench/                     benchmarks
 | `watch-win` | `accio::watch` | Real-time IOCP `ReadDirectoryChangesW` watcher and unprivileged USN/mtime offline catch-up |
 | `platform-win` | `accio::platform` | Windows known folders, drives/volumes, disk space, shell open, device monitor, single-instance |
 | `thumbs` | `accio::thumbs` | Scaled photo thumbnail decoding, memory cache, and persistent SQLite cache |
+| `cleaner` | `accio::cleaner` | Two-mode XXH3-128 duplicate detection (Fast 10-point fingerprint + Exact verify), SQLite hash cache, hardlink deduplication |
 | `ui-models` | `accio::ui` | QML-facing C++ view models (`AccioDesk.Models` QML module) |
 
 ---
@@ -159,4 +162,4 @@ bench/                     benchmarks
 
 ## License & Third-Party Notices
 
-AccioDesk is licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE) for copyright and third-party attributions (including Qt 6 under LGPL v3, Inter and Vazirmatn under SIL OFL 1.1, Phosphor Icons under MIT, and SQLite in the Public Domain).
+AccioDesk is licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE) for copyright and third-party attributions (including Qt 6 under LGPL v3, Inter and Vazirmatn under SIL OFL 1.1, Phosphor Icons under MIT, SQLite in the Public Domain, and xxHash under BSD-2-Clause).
