@@ -97,6 +97,15 @@ public:
         }
     }
 
+    core::EntryRow entryRow(core::EntryId id) const
+    {
+        for (const auto &row : m_rows) {
+            if (row.id == id)
+                return row;
+        }
+        return {};
+    }
+
     core::LibraryCounts counts() override
     {
         core::LibraryCounts c;
@@ -773,6 +782,116 @@ private slots:
         QCOMPARE(res.groups[1].files[0].id, idS1);
         QCOMPARE(res.groups[1].files[1].id, idS2);
         QCOMPARE(res.groups[1].files[2].id, idS3);
+    }
+
+    void verifyGroupExactConfirmsIdenticalAndCaches()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString cachePath = QDir::toNativeSeparators(dir.filePath(QStringLiteral("hashes.db")));
+        constexpr qsizetype kSize = 600 * 1024;
+        const QByteArray payload = makePattern(kSize, 'E');
+        const QString p1 = writeBytes(dir, QStringLiteral("ve1.bin"), payload);
+        const QString p2 = writeBytes(dir, QStringLiteral("ve2.bin"), payload);
+        QVERIFY(!p1.isEmpty() && !p2.isEmpty());
+
+        LocalTestLibrary lib;
+        const core::EntryId id1 = lib.addEntry(1, Category::Other, p1, kSize, 0, 1000);
+        const core::EntryId id2 = lib.addEntry(1, Category::Other, p2, kSize, 0, 1000);
+        const std::vector<core::EntryRow> groupFiles = {lib.entryRow(id1), lib.entryRow(id2)};
+
+        std::atomic<bool> cancel{false};
+        bool sawRun1Callback = false;
+        std::int64_t run1MaxTotal = -1;
+        std::int64_t run1LastDone = -1;
+        const cleaner::VerifyGroupResult run1 = cleaner::verifyDuplicateGroupExact(
+            lib, groupFiles, cachePath.toStdU16String(), cancel,
+            [&](std::int64_t bytesDone, std::int64_t bytesTotal) {
+                sawRun1Callback = true;
+                run1MaxTotal = std::max(run1MaxTotal, bytesTotal);
+                run1LastDone = bytesDone;
+            });
+
+        QVERIFY(!run1.cancelled);
+        QVERIFY(run1.verifiedIdentical);
+        QVERIFY(run1.unreadableOrChangedIds.empty());
+        QVERIFY(sawRun1Callback);
+        QCOMPARE(run1MaxTotal, static_cast<std::int64_t>(2 * kSize));
+        QCOMPARE(run1LastDone, static_cast<std::int64_t>(2 * kSize));
+
+        bool sawRun2Callback = false;
+        std::int64_t run2MaxTotal = -1;
+        const cleaner::VerifyGroupResult run2 = cleaner::verifyDuplicateGroupExact(
+            lib, groupFiles, cachePath.toStdU16String(), cancel,
+            [&](std::int64_t bytesDone, std::int64_t bytesTotal) {
+                Q_UNUSED(bytesDone);
+                sawRun2Callback = true;
+                run2MaxTotal = std::max(run2MaxTotal, bytesTotal);
+            });
+
+        QVERIFY(!run2.cancelled);
+        QVERIFY(run2.verifiedIdentical);
+        QVERIFY(run2.unreadableOrChangedIds.empty());
+        QVERIFY(sawRun2Callback);
+        QCOMPARE(run2MaxTotal, std::int64_t{0});
+    }
+
+    void verifyGroupExactRejectsUnsampledGapDiff()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        constexpr qsizetype kSize = 700 * 1024;
+        const QByteArray base = makePattern(kSize, 'G');
+        QByteArray diff = base;
+        const qsizetype gapOff =
+            static_cast<qsizetype>(interiorWindowOffset(kSize, 2) + kMidChunkBytes + 64);
+        diff[gapOff] = static_cast<char>(diff[gapOff] ^ 0x7F);
+
+        const QString p1 = writeBytes(dir, QStringLiteral("vg1.bin"), base);
+        const QString p2 = writeBytes(dir, QStringLiteral("vg2.bin"), diff);
+        QVERIFY(!p1.isEmpty() && !p2.isEmpty());
+
+        LocalTestLibrary lib;
+        const core::EntryId id1 = lib.addEntry(1, Category::Other, p1, kSize, 0, 1000);
+        const core::EntryId id2 = lib.addEntry(1, Category::Other, p2, kSize, 0, 1000);
+        const std::vector<core::EntryRow> groupFiles = {lib.entryRow(id1), lib.entryRow(id2)};
+
+        std::atomic<bool> cancel{false};
+        const cleaner::VerifyGroupResult res =
+            cleaner::verifyDuplicateGroupExact(lib, groupFiles, {}, cancel);
+
+        QVERIFY(!res.cancelled);
+        QVERIFY(!res.verifiedIdentical);
+        QVERIFY(res.unreadableOrChangedIds.empty());
+    }
+
+    void verifyGroupExactReportsMissingFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        constexpr qsizetype kSize = 600 * 1024;
+        const QByteArray payload = makePattern(kSize, 'M');
+        const QString existingPath = writeBytes(dir, QStringLiteral("vm_exists.bin"), payload);
+        const QString missingPath = dir.filePath(QStringLiteral("vm_missing.bin"));
+        QVERIFY(!existingPath.isEmpty());
+
+        LocalTestLibrary lib;
+        const core::EntryId id1 = lib.addEntry(1, Category::Other, existingPath, kSize, 0, 1000);
+        const core::EntryId missingId =
+            lib.addEntry(1, Category::Other, missingPath, kSize, 0, 1000);
+        const std::vector<core::EntryRow> groupFiles = {lib.entryRow(id1), lib.entryRow(missingId)};
+
+        std::atomic<bool> cancel{false};
+        const cleaner::VerifyGroupResult res =
+            cleaner::verifyDuplicateGroupExact(lib, groupFiles, {}, cancel);
+
+        QVERIFY(!res.cancelled);
+        QVERIFY(!res.verifiedIdentical);
+        QCOMPARE(res.unreadableOrChangedIds.size(), std::size_t{1});
+        QCOMPARE(res.unreadableOrChangedIds[0], missingId);
     }
 };
 

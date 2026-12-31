@@ -32,6 +32,10 @@ QtObject {
     readonly property string squaresFour: "\uE464" // squares-four
     readonly property string closeX: "\uE4F6"    // x (close)
     readonly property string plugOff: "\uEB56"   // plugs (disconnected/unplugged)
+    readonly property string trash: "\uE4A6"     // trash
+    readonly property string restore: "\uE038"   // arrow-counter-clockwise (restore)
+    readonly property string copy: "\uE1CA"      // copy
+    readonly property string checks: "\uE53A"    // checks (select duplicates)
 
     // Icon of a library view or file category key (never mirrored).
     function forCategory(key: string): string {

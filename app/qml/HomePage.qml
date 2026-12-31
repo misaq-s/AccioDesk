@@ -17,6 +17,7 @@ Item {
     signal searchRequested()
     signal spaceRequested()
     signal drivesRequested()
+    signal recycleBinRequested()
     signal settingsRequested()
 
     readonly property bool narrow: width < Theme.size.navAutoCollapseWidth
@@ -173,6 +174,15 @@ Item {
                         text: qsTr("Your desk")
                         role: Theme.largeTitle
                         Accessible.role: Accessible.Heading
+                    }
+                    ActionButton {
+                        kind: "secondary"
+                        glyph: Theme.icon.trash
+                        text: LibraryController.recycleBinCount > 0
+                              ? qsTr("Recycle Bin (%1)").arg(LibraryController.recycleBinCountText)
+                              : qsTr("Recycle Bin")
+                        accessibleName: qsTr("Recycle Bin")
+                        onClicked: page.recycleBinRequested()
                     }
                     ActionButton {
                         kind: "secondary"

@@ -6,7 +6,8 @@ qt_add_qml_module(accio_qml_controls
     QML_FILES AText.qml Icon.qml FocusRing.qml NavItem.qml NavPanel.qml ChoiceChip.qml
         ActionButton.qml CategoryInfo.qml FileNameText.qml NoticeLine.qml Tile.qml FileRow.qml
         ProgramDialog.qml DriveCheckBox.qml SearchPill.qml StatusPill.qml RecentCard.qml
-        FileGridCell.qml PeekInspector.qml FileBrowserPane.qml
+        FileGridCell.qml PeekInspector.qml FileBrowserPane.qml SelectionBar.qml
+        FileContextMenu.qml
     DEPENDENCIES AccioDesk.Theme
     OUTPUT_DIRECTORY "${ACCIO_QML_OUTPUT_DIR}/AccioDesk/Controls"
     IMPORT_PATH "${ACCIO_QML_OUTPUT_DIR}")

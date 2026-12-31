@@ -21,16 +21,31 @@ Item {
     property string thumbKey: ""
     property bool program: false
     property bool hasSelection: fileName !== ""
+    property bool canDelete: true
+    property string deleteDisabledReason: ""
 
     signal closeRequested()
     signal openRequested()
     signal showInFolderRequested()
+    signal copyPathRequested()
+    signal deleteRequested()
 
     readonly property bool isFolder: categoryKey === "folder"
     readonly property string offlineReason: !driveConnected
         ? (isFolder ? qsTr("Connect the drive to open this folder.")
                     : qsTr("Connect the drive to open this file."))
         : ""
+    readonly property string effectiveDeleteDisabledReason: {
+        if (!panel.hasSelection)
+            return ""
+        if (!panel.driveConnected)
+            return qsTr("Connect the drive to delete this file.")
+        if (panel.isFolder)
+            return qsTr("Folders cannot be deleted here.")
+        if (!panel.canDelete)
+            return panel.deleteDisabledReason
+        return ""
+    }
 
     implicitWidth: Theme.size.peekPanelWidth
     width: Theme.size.peekPanelWidth
@@ -301,6 +316,31 @@ Item {
                         disabledReason: panel.offlineReason
                         onClicked: panel.showInFolderRequested()
                     }
+                    ActionButton {
+                        kind: "secondary"
+                        text: qsTr("Copy path")
+                        glyph: Theme.icon.copy
+                        softDisabled: !panel.hasSelection
+                        onClicked: panel.copyPathRequested()
+                    }
+                    ActionButton {
+                        kind: "secondary"
+                        text: qsTr("Delete")
+                        glyph: Theme.icon.trash
+                        softDisabled: !panel.driveConnected || panel.isFolder || !panel.hasSelection || !panel.canDelete
+                        disabledReason: panel.effectiveDeleteDisabledReason
+                        onClicked: panel.deleteRequested()
+                    }
+                }
+
+                AText {
+                    Layout.fillWidth: true
+                    visible: panel.effectiveDeleteDisabledReason !== ""
+                    text: panel.effectiveDeleteDisabledReason
+                    role: Theme.caption
+                    color: Theme.color.textMuted
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideNone
                 }
 
                 // Keyboard hint

@@ -16,7 +16,41 @@ Item {
     readonly property int margin: width < Theme.size.narrowWindowWidth ? Theme.space.pageMarginNarrow
                                                                         : Theme.space.pageMargin
     property real pendingProgramId: 0
+    property bool ownsActiveDelete: false
+    property bool deleteWasPermanent: false
     readonly property bool hasQuery: results.query !== ""
+
+    function activeIds(): var {
+        return selectionModel.count > 0
+            ? selectionModel.selectedIds()
+            : (browser.hasCurrent ? [browser.currentEntryId] : [])
+    }
+
+    function startDeleteJob(entryIds: var, permanent: bool) {
+        if (!entryIds || entryIds.length === 0) {
+            deleteDialog.statusError = qsTr("No files can be deleted.")
+            return
+        }
+        page.deleteWasPermanent = permanent
+        page.ownsActiveDelete = true
+        deleteDialog.statusError = ""
+        if (!LibraryController.startDelete(entryIds, permanent)) {
+            page.ownsActiveDelete = false
+            deleteDialog.statusError = qsTr("Could not start deletion. Try again after any running scan or delete finishes.")
+        }
+    }
+
+    function requestDelete() {
+        const ids = page.activeIds()
+        if (ids.length === 0)
+            return
+        const deleteInfo = LibraryController.prepareDelete(ids)
+        deleteDialog.allowModeChoice = true
+        deleteDialog.permanentMode = false
+        deleteDialog.info = deleteInfo
+        deleteDialog.statusError = ""
+        deleteDialog.open()
+    }
 
     readonly property var types: [
         { key: "all", text: qsTr("All") },
@@ -102,6 +136,38 @@ Item {
         sortByRelevance: true
     }
 
+    SelectionModel {
+        id: selectionModel
+        sourceModel: results
+    }
+
+    Connections {
+        target: LibraryController
+        function onDeleteFinished(report: var) {
+            if (!page.ownsActiveDelete)
+                return
+            page.ownsActiveDelete = false
+            deleteDialog.close()
+            if (report && report.removedCount > 0)
+                selectionModel.clear()
+            const succeededCount = report && report.succeededCount !== undefined ? Number(report.succeededCount) : 0
+            const succeededBytesText = report && report.succeededBytesText !== undefined ? String(report.succeededBytesText) : ""
+            const permanent = report && report.permanent !== undefined ? Boolean(report.permanent) : page.deleteWasPermanent
+            if (succeededCount > 0) {
+                browser.noticeText = permanent
+                    ? qsTr("Permanently deleted %1 files (%2).").arg(succeededCount).arg(succeededBytesText)
+                    : qsTr("Moved %1 files (%2) to the Recycle Bin. Space is freed when you empty the Recycle Bin.").arg(succeededCount).arg(succeededBytesText)
+            }
+            if (report && report.failedItems && report.failedItems.length > 0) {
+                deleteResultDialog.failedItems = report.failedItems
+                deleteResultDialog.succeededCount = succeededCount
+                deleteResultDialog.succeededBytesText = succeededBytesText
+                deleteResultDialog.cancelled = Boolean(report.cancelled)
+                deleteResultDialog.open()
+            }
+        }
+    }
+
     // The count text comes from a function of the model; the extra arguments make the binding
     // run again when a new result arrives.
     function matchCount(key: string, resultCount: int, busy: bool): string {
@@ -115,17 +181,17 @@ Item {
 
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: page.visible && !programDialog.visible
+        enabled: page.visible && !programDialog.visible && !deleteDialog.visible && !deleteResultDialog.visible
         onActivated: page.focusField()
     }
     Shortcut {
         sequence: "/"
-        enabled: page.visible && !programDialog.visible && !searchField.activeFocus
+        enabled: page.visible && !programDialog.visible && !deleteDialog.visible && !deleteResultDialog.visible && !searchField.activeFocus
         onActivated: page.focusField()
     }
     Shortcut {
         sequence: "Alt+Left"
-        enabled: page.visible && !programDialog.visible
+        enabled: page.visible && !programDialog.visible && !deleteDialog.visible && !deleteResultDialog.visible
         onActivated: page.closeRequested()
     }
 
@@ -137,6 +203,42 @@ Item {
     ProgramDialog {
         id: programDialog
         onConfirmed: page.openEntry(page.pendingProgramId)
+        onClosed: browser.focusActiveView()
+    }
+
+    DeleteConfirmDialog {
+        id: deleteDialog
+        deleting: page.ownsActiveDelete && LibraryController.deleting
+        deleteProcessed: LibraryController.deleteProcessed
+        deleteTotal: LibraryController.deleteTotal
+        onConfirmed: (entryIds, permanent) => page.startDeleteJob(entryIds, permanent)
+        onCancelOperationRequested: {
+            if (page.ownsActiveDelete && LibraryController.deleting)
+                LibraryController.cancelDelete()
+        }
+        onClosed: browser.focusActiveView()
+    }
+
+    DeleteResultDialog {
+        id: deleteResultDialog
+        onShowInFolderRequested: entryId => page.showOutcome(LibraryController.showEntryInFolder(entryId), entryId)
+        onRetryRequested: entryIds => {
+            const deleteInfo = LibraryController.prepareDelete(entryIds)
+            deleteDialog.permanentMode = false
+            deleteDialog.info = deleteInfo
+            deleteDialog.statusError = ""
+            deleteDialog.open()
+            if (deleteInfo && deleteInfo.validEntryIds && deleteInfo.validEntryIds.length > 0)
+                page.startDeleteJob(deleteInfo.validEntryIds, false)
+        }
+        onPermanentDeleteRequested: entryIds => {
+            const deleteInfo = LibraryController.prepareDelete(entryIds)
+            deleteDialog.allowModeChoice = false
+            deleteDialog.permanentMode = true
+            deleteDialog.info = deleteInfo
+            deleteDialog.statusError = ""
+            deleteDialog.open()
+        }
         onClosed: browser.focusActiveView()
     }
 
@@ -214,6 +316,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             model: results
+            selection: selectionModel
             accessibleListName: qsTr("Search")
             showHighlights: true
             showRelevanceSort: true
@@ -247,6 +350,15 @@ Item {
             }
             onOpenCurrentRequested: page.openCurrent()
             onShowInFolderRequested: page.showCurrentInFolder()
+            onCopyFilesRequested: {
+                const ok = LibraryController.copyEntryFiles(page.activeIds())
+                browser.noticeText = ok ? qsTr("Copied files to clipboard.") : qsTr("Could not copy files.")
+            }
+            onCopyPathsRequested: {
+                const ok = LibraryController.copyEntryPaths(page.activeIds())
+                browser.noticeText = ok ? qsTr("Copied paths to clipboard.") : qsTr("Could not copy paths.")
+            }
+            onDeleteRequested: page.requestDelete()
             onEscapeWhenPeekClosed: page.focusField()
         }
     }

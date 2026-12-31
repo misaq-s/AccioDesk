@@ -5,11 +5,14 @@
 
 #include <QAbstractItemModelTester>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <atomic>
 #include <memory>
 
 #ifdef _MSC_VER
@@ -149,6 +152,8 @@ private slots:
     void overflowTriggersCatchUpAndSelfDeleteSuppressed();
     void startScanCancelsRunningCatchUp();
     void cancelQueuedFullScanExitsScanningState();
+    void prepareDeleteClassifiesItemsAndFlags();
+    void startDeleteBatchesRemovesReportsPartialFailuresAndCancels();
 };
 
 void TstLibraryController::initTestCase()
@@ -1218,6 +1223,188 @@ void TstLibraryController::cancelQueuedFullScanExitsScanningState()
     c.cancelScan();
     QTRY_VERIFY(!c.scanning());
     QCOMPARE(env.scanner.scanCalls.load(), 0);
+}
+
+void TstLibraryController::prepareDeleteClassifiesItemsAndFlags()
+{
+    using namespace test::rec;
+    using Probe = LibraryController::DeleteProbeInfo;
+    Env env;
+    const QString rootPath = QDir::toNativeSeparators(env.dir.path());
+    const std::u16string root16 = rootPath.toStdU16String();
+
+    auto writeBytes = [&](const QString &rel, qsizetype n) {
+        QFile f(env.dir.filePath(rel));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray(n, 'x'));
+        f.close();
+    };
+    QVERIFY(QDir(env.dir.path()).mkpath(QStringLiteral("sub")));
+    writeBytes(QStringLiteral("dup.txt"), 120);
+    writeBytes(QStringLiteral("sub/dup.txt"), 120);
+    writeBytes(QStringLiteral("cloud.pdf"), 80);
+    writeBytes(QStringLiteral("usb.bin"), 40);
+
+    env.lib.seed(volume(root16.c_str(), 1), {
+        root(root16),
+        file(u"dup.txt", 2, core::Category::Document, 120),
+        folder(u"sub", 3),
+        file(u"dup.txt", 4, core::Category::Document, 120, 0, 0, 3),
+        file(u"cloud.pdf", 5, core::Category::Document, 80),
+        file(u"usb.bin", 6, core::Category::Other, 40),
+        file(u"gone.txt", 7, core::Category::Document, 10),
+    });
+    env.lib.seed(volume(u"Z:\\", 99), {
+        root(u"Z:\\"),
+        file(u"off.jpg", 2, core::Category::Image, 50),
+    });
+
+    auto s = env.services(false);
+    s.roots = {ui::ScanRoot{std::filesystem::path(root16), volume(root16.c_str(), 1)}};
+    s.probeFileForDelete = [&](const std::u16string &p) -> Probe {
+        const QString qp = QString::fromStdU16String(p);
+        if (qp.endsWith(QLatin1String("gone.txt")))
+            return {false, false, false, false};
+        if (qp.endsWith(QLatin1String("\\sub")))
+            return {true, true, false, true};
+        if (qp.endsWith(QLatin1String("cloud.pdf")))
+            return {true, false, true, true};
+        if (qp.endsWith(QLatin1String("usb.bin")))
+            return {true, false, false, false};
+        return {true, false, false, true};
+    };
+
+    LibraryController c(s, env.prefs);
+    const qint64 dup1 = [&] {
+        auto view = env.reader->openView(core::ViewSpec{});
+        for (const core::EntryRow &r : view->rows(0, 100)) {
+            if (r.name == u"dup.txt" && r.volume == 1)
+                return qint64(r.id);
+        }
+        return qint64(0);
+    }();
+    QList<qint64> dupIds;
+    {
+        auto view = env.reader->openView(core::ViewSpec{});
+        for (const core::EntryRow &r : view->rows(0, 100)) {
+            if (r.name == u"dup.txt")
+                dupIds.append(qint64(r.id));
+        }
+    }
+    QVERIFY(dup1 > 0 && dupIds.size() == 2);
+    const qint64 folderId = [&] {
+        core::ViewSpec spec;
+        spec.category = core::Category::Folder;
+        auto view = env.reader->openView(spec);
+        for (const core::EntryRow &r : view->rows(0, 100)) {
+            if (r.name == u"sub")
+                return qint64(r.id);
+        }
+        return qint64(0);
+    }();
+    QVERIFY(folderId > 0);
+    const qint64 cloudId = idOf(*env.reader, QStringLiteral("cloud.pdf"));
+    const qint64 usbId = idOf(*env.reader, QStringLiteral("usb.bin"));
+    const qint64 goneId = idOf(*env.reader, QStringLiteral("gone.txt"));
+    const qint64 offId = idOf(*env.reader, QStringLiteral("off.jpg"));
+
+    const QVariantMap prep = c.prepareDelete(QVariantList{
+        dupIds[0], dupIds[1], dupIds[0], folderId, cloudId, usbId, goneId, offId, 0, -5});
+
+    QCOMPARE(prep.value(QStringLiteral("validCount")).toInt(), 4);
+    QCOMPARE(prep.value(QStringLiteral("totalBytes")).toLongLong(), qint64(360));
+    QCOMPARE(prep.value(QStringLiteral("hasIdenticalPairs")).toBool(), true);
+    QCOMPARE(prep.value(QStringLiteral("hasCloudFiles")).toBool(), true);
+    QCOMPARE(prep.value(QStringLiteral("hasNoRecycleBin")).toBool(), true);
+    QCOMPARE(prep.value(QStringLiteral("skippedFolderCount")).toInt(), 1);
+    QCOMPARE(prep.value(QStringLiteral("skippedMissingCount")).toInt(), 1);
+    QCOMPARE(prep.value(QStringLiteral("skippedUnpluggedCount")).toInt(), 1);
+    QCOMPARE(prep.value(QStringLiteral("previewItems")).toList().size(), 4);
+}
+
+void TstLibraryController::startDeleteBatchesRemovesReportsPartialFailuresAndCancels()
+{
+    using namespace test::rec;
+    using DS = LibraryController::DeleteStatus;
+    Env env;
+    env.lib.seed(volume(u"D:\\", 1), {
+        root(u"D:\\"),
+        file(u"ok.jpg", 2, core::Category::Image, 100),
+        file(u"stale.jpg", 3, core::Category::Image, 100),
+        file(u"big.mp4", 4, core::Category::Video, 500),
+        file(u"locked.pdf", 5, core::Category::Document, 200),
+    });
+
+    std::atomic<int> calls{0};
+    bool cancelOnSecond = false;
+    LibraryController *controllerPtr = nullptr;
+
+    auto s = env.services();
+    s.deleteFile = [&](const std::u16string &path, bool) {
+        const int n = ++calls;
+        if (cancelOnSecond && n == 1 && controllerPtr)
+            controllerPtr->cancelDelete();
+        const QString qp = QString::fromStdU16String(path);
+        if (qp.endsWith(QLatin1String("ok.jpg")))
+            return LibraryController::DeleteItemOutcome{DS::Ok, 0};
+        if (qp.endsWith(QLatin1String("stale.jpg")))
+            return LibraryController::DeleteItemOutcome{DS::NotFound, 0};
+        if (qp.endsWith(QLatin1String("big.mp4")))
+            return LibraryController::DeleteItemOutcome{DS::TooBigForRecycleBin, 0};
+        return LibraryController::DeleteItemOutcome{DS::InUse, 32};
+    };
+
+    LibraryController c(s, env.prefs);
+    controllerPtr = &c;
+    const qint64 okId = idOf(*env.reader, QStringLiteral("ok.jpg"));
+    const qint64 staleId = idOf(*env.reader, QStringLiteral("stale.jpg"));
+    const qint64 bigId = idOf(*env.reader, QStringLiteral("big.mp4"));
+    const qint64 lockedId = idOf(*env.reader, QStringLiteral("locked.pdf"));
+
+    QSignalSpy removedSpy(&c, &LibraryController::entriesRemoved);
+    QSignalSpy finishedSpy(&c, &LibraryController::deleteFinished);
+    QSignalSpy stateSpy(&c, &LibraryController::deleteStateChanged);
+
+    QVERIFY(c.startDelete(QVariantList{okId, staleId, bigId, lockedId}, false));
+    QCOMPARE(c.deleting(), true);
+    QCOMPARE(c.deleteTotal(), 4);
+    QTRY_COMPARE(finishedSpy.count(), 1);
+    QCOMPARE(c.deleting(), false);
+    QCOMPARE(stateSpy.count(), 2);
+
+    const QVariantMap report = finishedSpy.at(0).at(0).toMap();
+    QCOMPARE(report.value(QStringLiteral("succeededCount")).toInt(), 1);
+    QCOMPARE(report.value(QStringLiteral("removedCount")).toInt(), 2);
+    QCOMPARE(report.value(QStringLiteral("cancelled")).toBool(), false);
+    QCOMPARE(removedSpy.count(), 1);
+    const QVariantList removedIds = removedSpy.at(0).at(0).toList();
+    QCOMPARE(removedIds.size(), 2);
+    QVERIFY(removedIds.contains(okId));
+    QVERIFY(removedIds.contains(staleId));
+
+    const QVariantList failed = report.value(QStringLiteral("failedItems")).toList();
+    QCOMPARE(failed.size(), 2);
+    bool sawBigCanPerm = false;
+    bool sawLockedNoPerm = false;
+    for (const QVariant &item : failed) {
+        const QVariantMap m = item.toMap();
+        if (m.value(QStringLiteral("entryId")).toLongLong() == bigId)
+            sawBigCanPerm = m.value(QStringLiteral("canPermanentDelete")).toBool();
+        if (m.value(QStringLiteral("entryId")).toLongLong() == lockedId)
+            sawLockedNoPerm = !m.value(QStringLiteral("canPermanentDelete")).toBool();
+    }
+    QVERIFY(sawBigCanPerm);
+    QVERIFY(sawLockedNoPerm);
+
+    // Now test cancelDelete() stops cleanly after the current item.
+    calls = 0;
+    cancelOnSecond = true;
+    finishedSpy.clear();
+    removedSpy.clear();
+    QVERIFY(c.startDelete(QVariantList{bigId, lockedId}, false));
+    QTRY_COMPARE(finishedSpy.count(), 1);
+    QCOMPARE(calls.load(), 1);
+    QCOMPARE(finishedSpy.at(0).at(0).toMap().value(QStringLiteral("cancelled")).toBool(), true);
 }
 
 QTEST_GUILESS_MAIN(TstLibraryController)

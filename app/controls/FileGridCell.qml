@@ -21,10 +21,13 @@ Item {
     required property string driveLabel
 
     property var highlights: []
+    property bool selected: false
     property bool current: false
     property bool showFocus: false
     signal clicked()
+    signal clickedWithModifiers(int modifiers)
     signal doubleClicked()
+    signal contextMenuRequested(real x, real y)
 
     implicitWidth: Theme.size.gridCellWidth
     implicitHeight: Theme.size.gridThumbSize + nameLabel.implicitHeight + Theme.space.xs
@@ -36,22 +39,24 @@ Item {
     Accessible.name: name
                      + (!driveConnected ? ", " + qsTr("not connected") : "")
                      + (sizeText !== "" ? ", " + sizeText : "")
-    Accessible.selected: current
+    Accessible.selected: selected || current
 
     Rectangle {
         id: card
         anchors.fill: parent
         radius: Theme.radius.gridCell
-        color: cell.current ? Theme.color.selectedFill : Theme.color.surface1
-        border.width: cell.current ? Theme.size.focusWidth : 1
-        border.color: cell.current
+        color: cell.selected ? Theme.color.selectedFill : Theme.color.surface1
+        border.width: (cell.selected || cell.current) ? Theme.size.focusWidth : 1
+        border.color: cell.selected
                       ? Theme.color.accentFill
-                      : (mouse.containsMouse ? Theme.color.borderStrong : Theme.color.borderSubtle)
+                      : (cell.current ? Theme.color.borderStrong
+                                      : (mouse.containsMouse ? Theme.color.borderStrong
+                                                             : Theme.color.borderSubtle))
 
         Rectangle {
             anchors.fill: parent
             radius: parent.radius
-            color: !cell.current && mouse.containsMouse ? Theme.color.hoverOverlay : "transparent"
+            color: !cell.selected && mouse.containsMouse ? Theme.color.hoverOverlay : "transparent"
         }
 
         Column {
@@ -128,7 +133,7 @@ Item {
 
                 // Selection check badge at top-start.
                 Rectangle {
-                    visible: cell.current
+                    visible: cell.selected
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.margins: Theme.space.xs
@@ -201,9 +206,20 @@ Item {
     MouseArea {
         id: mouse
         anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         hoverEnabled: true
-        onClicked: cell.clicked()
-        onDoubleClicked: cell.doubleClicked()
+        onClicked: event => {
+            if (event.button === Qt.RightButton) {
+                cell.contextMenuRequested(event.x, event.y)
+            } else {
+                cell.clicked()
+                cell.clickedWithModifiers(event.modifiers)
+            }
+        }
+        onDoubleClicked: event => {
+            if (event.button === Qt.LeftButton)
+                cell.doubleClicked()
+        }
     }
 
     FocusRing {

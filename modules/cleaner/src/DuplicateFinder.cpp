@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -640,6 +641,158 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
     result.totalDuplicateFiles = totalFiles;
     result.totalWastedBytes = totalWasted;
     result.exactVerified = allExact;
+    return result;
+}
+
+VerifyGroupResult verifyDuplicateGroupExact(
+    core::ILibraryReader &reader,
+    std::span<const core::EntryRow> groupFiles,
+    const std::u16string &hashCachePath,
+    const std::atomic<bool> &cancel,
+    const std::function<void(std::int64_t bytesDone, std::int64_t bytesTotal)> &onBytes)
+{
+    VerifyGroupResult result;
+
+    if (groupFiles.size() < 2)
+        return result;
+
+    if (isCancelled(cancel)) {
+        result.cancelled = true;
+        return result;
+    }
+
+    const std::int64_t expectedSize = groupFiles[0].size;
+    if (expectedSize <= 0)
+        return result;
+    for (std::size_t i = 1; i < groupFiles.size(); ++i) {
+        if (groupFiles[i].size != expectedSize)
+            return result;
+    }
+
+    HashCache cache;
+    if (!hashCachePath.empty())
+        cache.open(hashCachePath);
+
+    struct PendingHashItem {
+        const core::EntryRow *row = nullptr;
+        std::optional<core::FileId> fid;
+        std::optional<Digest128> cachedFastHash;
+    };
+
+    std::vector<Digest128> digests;
+    digests.reserve(groupFiles.size());
+    std::vector<PendingHashItem> toHash;
+    toHash.reserve(groupFiles.size());
+
+    for (const core::EntryRow &row : groupFiles) {
+        if (isCancelled(cancel)) {
+            result.cancelled = true;
+            return result;
+        }
+
+        const std::optional<core::FileId> fid = reader.entryFileId(row.id);
+        std::optional<Digest128> cachedFastHash;
+        if (cache.isOpen() && fid && !fid->isNull()) {
+            CachedHashes cached;
+            if (cache.lookup(row.volume, *fid, row.size, row.mtimeMs, cached)) {
+                if (cached.fullHash) {
+                    digests.push_back(*cached.fullHash);
+                    continue;
+                }
+                cachedFastHash = cached.fastHash;
+            }
+        }
+
+        toHash.push_back(PendingHashItem{&row, fid, cachedFastHash});
+    }
+
+    const std::int64_t maxFiles = std::numeric_limits<std::int64_t>::max() / expectedSize;
+    const std::int64_t totalBytes =
+        static_cast<std::int64_t>(
+            std::min<std::size_t>(toHash.size(), static_cast<std::size_t>(maxFiles)))
+        * expectedSize;
+    std::int64_t bytesDone = 0;
+
+    if (onBytes)
+        onBytes(0, totalBytes);
+
+    std::vector<char> buffer;
+    std::vector<CacheWriteEntry> pendingWrites;
+    pendingWrites.reserve(toHash.size());
+
+    for (const PendingHashItem &item : toHash) {
+        if (isCancelled(cancel)) {
+            if (!pendingWrites.empty()) {
+                cache.upsertBatch(pendingWrites);
+                pendingWrites.clear();
+            }
+            result.cancelled = true;
+            return result;
+        }
+
+        const core::EntryRow &row = *item.row;
+        const std::u16string path = reader.fullPath(row.id);
+        if (path.empty() || isCloudPlaceholderOnDisk(path)) {
+            result.unreadableOrChangedIds.push_back(row.id);
+            continue;
+        }
+
+        bool wasCancelled = false;
+        std::int64_t fileReported = 0;
+        const std::optional<Digest128> digest = computeFullHash(
+            path, expectedSize, cancel, wasCancelled, buffer,
+            [&](std::int64_t chunkBytes) {
+                fileReported += chunkBytes;
+                bytesDone += chunkBytes;
+                if (onBytes)
+                    onBytes(bytesDone, totalBytes);
+            });
+
+        if (wasCancelled) {
+            if (!pendingWrites.empty()) {
+                cache.upsertBatch(pendingWrites);
+                pendingWrites.clear();
+            }
+            result.cancelled = true;
+            return result;
+        }
+
+        if (!digest) {
+            result.unreadableOrChangedIds.push_back(row.id);
+            continue;
+        }
+
+        const std::int64_t remainingBytes = expectedSize - fileReported;
+        if (remainingBytes > 0) {
+            bytesDone += remainingBytes;
+            if (onBytes)
+                onBytes(bytesDone, totalBytes);
+        }
+
+        digests.push_back(*digest);
+        if (cache.isOpen() && item.fid && !item.fid->isNull()) {
+            const std::optional<Digest128> fastToStore =
+                row.size <= kFastFullThreshold ? digest : item.cachedFastHash;
+            pendingWrites.push_back(CacheWriteEntry{row.volume, *item.fid, row.size, row.mtimeMs,
+                                                    fastToStore, digest});
+        }
+    }
+
+    if (!pendingWrites.empty())
+        cache.upsertBatch(pendingWrites);
+
+    bool allEqual = digests.size() == groupFiles.size();
+    if (allEqual) {
+        const Digest128 &first = digests.front();
+        for (std::size_t i = 1; i < digests.size(); ++i) {
+            if (digests[i] != first) {
+                allEqual = false;
+                break;
+            }
+        }
+    }
+
+    result.verifiedIdentical = result.unreadableOrChangedIds.empty() && allEqual;
     return result;
 }
 

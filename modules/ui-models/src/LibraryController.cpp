@@ -3,10 +3,17 @@
 #include "VolumeMatch.h"
 #include "accio/ui/Preferences.h"
 
+#include <QClipboard>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QJSEngine>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantMap>
 
 #include <algorithm>
@@ -16,6 +23,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace accio::ui {
 namespace {
@@ -26,11 +34,99 @@ constexpr int kCountsIntervalMs = 250;
 constexpr int kCoalesceIntervalMs = 250;
 constexpr int kUpdatingThresholdMs = 1000;
 constexpr qint64 kSelfDeleteSuppressMs = 2000;
+constexpr qint64 kBulkDeleteSuppressMs = 10000;
 constexpr qsizetype kMaxUnreadableListed = 500;
+constexpr qsizetype kMaxDeletePreviewItems = 5;
 
 QString toQString(const std::u16string &text)
 {
     return QString::fromUtf16(text.data(), qsizetype(text.size()));
+}
+
+QString folderFromPath(const std::u16string &path)
+{
+    const std::size_t cut = path.rfind(u'\\');
+    if (cut == std::u16string::npos)
+        return {};
+    const bool driveRoot = cut == 0 || (cut == 2 && path[1] == u':');
+    return QString::fromUtf16(path.data(), qsizetype(driveRoot ? cut + 1 : cut));
+}
+
+QString fileNameFromPath(const std::u16string &path)
+{
+    const std::size_t cut = path.rfind(u'\\');
+    if (cut == std::u16string::npos)
+        return toQString(path);
+    return QString::fromUtf16(path.data() + cut + 1, qsizetype(path.size() - cut - 1));
+}
+
+std::vector<qint64> uniquePositiveIds(const QVariantList &entryIds)
+{
+    std::vector<qint64> out;
+    out.reserve(std::size_t(entryIds.size()));
+    std::unordered_set<qint64> seen;
+    seen.reserve(std::size_t(entryIds.size()));
+    for (const QVariant &v : entryIds) {
+        bool ok = false;
+        const qint64 id = v.toLongLong(&ok);
+        if (ok && id > 0 && seen.insert(id).second)
+            out.push_back(id);
+    }
+    return out;
+}
+
+bool isPathConnected(const LibraryController::Services &services,
+                     const std::vector<core::VolumeSummary> &volumes,
+                     const std::u16string &path)
+{
+    if (path.empty())
+        return false;
+    std::vector<core::VolumeInfo> candidates;
+    for (const core::VolumeSummary &summary : volumes) {
+        if (detail::pathIsOnRoot(path, summary.info.rootPath))
+            candidates.push_back(summary.info);
+    }
+    if (candidates.size() != 1)
+        return true;
+    const core::VolumeInfo &info = candidates.front();
+    if (services.plan) {
+        for (const DriveChoice &choice : services.plan->drives()) {
+            if (detail::sameVolume(choice.root.volume, info))
+                return true;
+        }
+        return false;
+    }
+    for (const ScanRoot &root : services.roots) {
+        if (detail::sameVolume(root.volume, info))
+            return true;
+    }
+    return false;
+}
+
+QString deleteStatusReason(LibraryController::DeleteStatus status)
+{
+    using DS = LibraryController::DeleteStatus;
+    switch (status) {
+    case DS::Ok:
+        return {};
+    case DS::NotFound:
+        return LibraryController::tr("File no longer exists.");
+    case DS::TooBigForRecycleBin:
+        return LibraryController::tr("Too large for the Recycle Bin.");
+    case DS::NoRecycleBin:
+        return LibraryController::tr("This drive does not have a Recycle Bin.");
+    case DS::InUse:
+        return LibraryController::tr("File is open in another program.");
+    case DS::AccessDenied:
+        return LibraryController::tr("Permission denied.");
+    case DS::IsDirectory:
+        return LibraryController::tr("Folder deletion is not available yet.");
+    case DS::Cancelled:
+        return LibraryController::tr("Cancelled.");
+    case DS::Failed:
+        break;
+    }
+    return LibraryController::tr("Could not delete this file.");
 }
 
 QString foldRelPath(const std::u16string &rootPath, const std::u16string &relPath)
@@ -117,8 +213,18 @@ struct LibraryController::Private {
     QTimer *coalesceTimer = nullptr;
     QTimer *retryTimer = nullptr;
     bool maintenanceActive = false;
+    bool deleting = false;
+    int deleteProcessed = 0;
+    int deleteTotal = 0;
+    std::shared_ptr<std::atomic<bool>> deleteCancel;
     bool updating = false;
     int activeCatchUpJobs = 0;
+    qint64 recycleBinCount = 0;
+    qint64 recycleBinBytes = 0;
+    std::atomic_bool recycleBinQueryInFlight{false};
+    std::atomic_bool recycleBinStopping{false};
+    std::mutex recycleBinThreadMutex;
+    std::thread recycleBinQueryThread;
     QStringList unreadableList;
     std::function<void(bool)> maintenanceDone;
     std::unordered_map<QString, qint64> suppressedDeletes;
@@ -611,6 +717,7 @@ LibraryController::LibraryController(Services services, Preferences &preferences
     connect(&m_preferences, &Preferences::languageChanged, this, [this] {
         emit languageChanged();
         emit progressChanged();
+        emit recycleBinSummaryChanged();
     });
 }
 
@@ -626,6 +733,8 @@ LibraryController::~LibraryController()
         d->coalesceTimer->stop();
     if (d->retryTimer)
         d->retryTimer->stop();
+    if (d->deleteCancel)
+        d->deleteCancel->store(true, std::memory_order_release);
     d->cancelAll();
     {
         std::lock_guard lock(d->jobMutex);
@@ -634,6 +743,14 @@ LibraryController::~LibraryController()
     d->jobCv.notify_all();
     if (d->workerThread.joinable())
         d->workerThread.join();
+    d->recycleBinStopping.store(true, std::memory_order_release);
+    std::thread rbThread;
+    {
+        std::lock_guard lock(d->recycleBinThreadMutex);
+        rbThread = std::move(d->recycleBinQueryThread);
+    }
+    if (rbThread.joinable())
+        rbThread.join();
 }
 
 bool LibraryController::updating() const
@@ -979,11 +1096,388 @@ QString LibraryController::entryFolder(qint64 entryId)
 {
     const std::u16string path =
         m_services.reader ? m_services.reader->fullPath(entryId) : std::u16string();
-    const std::size_t cut = path.rfind(u'\\');
-    if (cut == std::u16string::npos)
-        return {};
-    const bool driveRoot = cut == 0 || (cut == 2 && path[1] == u':');
-    return QString::fromUtf16(path.data(), qsizetype(driveRoot ? cut + 1 : cut));
+    return folderFromPath(path);
+}
+
+bool LibraryController::deleting() const
+{
+    return d->deleting;
+}
+
+int LibraryController::deleteProcessed() const
+{
+    return d->deleteProcessed;
+}
+
+int LibraryController::deleteTotal() const
+{
+    return d->deleteTotal;
+}
+
+QVariantMap LibraryController::prepareDelete(const QVariantList &entryIds)
+{
+    QVariantList validEntryIds;
+    QVariantList previewItems;
+    qint64 totalBytes = 0;
+    bool hasIdenticalPairs = false;
+    bool hasCloudFiles = false;
+    bool hasNoRecycleBin = false;
+    int skippedUnpluggedCount = 0;
+    int skippedFolderCount = 0;
+    int skippedMissingCount = 0;
+
+    const locale::Language lang = language();
+    if (m_services.reader) {
+        const std::vector<qint64> ids = uniquePositiveIds(entryIds);
+        const std::vector<core::VolumeSummary> volumes = m_services.reader->volumes();
+        std::unordered_set<QString> seenNameSize;
+
+        for (qint64 id : ids) {
+            const std::u16string path = m_services.reader->fullPath(id);
+            if (path.empty()) {
+                ++skippedMissingCount;
+                continue;
+            }
+            if (!isPathConnected(m_services, volumes, path)) {
+                ++skippedUnpluggedCount;
+                continue;
+            }
+            const QString qpath = toQString(path);
+            DeleteProbeInfo probe;
+            if (m_services.probeFileForDelete) {
+                probe = m_services.probeFileForDelete(path);
+            } else {
+                const QFileInfo fi(qpath);
+                probe.exists = fi.exists();
+                probe.isDirectory = fi.isDir();
+                probe.isCloudPlaceholder = false;
+                probe.hasRecycleBin = false;
+            }
+            if (!probe.exists) {
+                ++skippedMissingCount;
+                continue;
+            }
+            if (probe.isDirectory) {
+                ++skippedFolderCount;
+                continue;
+            }
+
+            const qint64 sizeBytes = QFileInfo(qpath).size();
+            const QString name = fileNameFromPath(path);
+            const QString folderPath = folderFromPath(path);
+
+            validEntryIds.append(id);
+            totalBytes += sizeBytes;
+            if (probe.isCloudPlaceholder)
+                hasCloudFiles = true;
+            if (!probe.hasRecycleBin)
+                hasNoRecycleBin = true;
+
+            const QString pairKey =
+                name.toCaseFolded() + QLatin1Char('\n') + QString::number(sizeBytes);
+            if (!seenNameSize.insert(pairKey).second)
+                hasIdenticalPairs = true;
+
+            if (previewItems.size() < kMaxDeletePreviewItems) {
+                previewItems.append(QVariantMap{
+                    {QStringLiteral("entryId"), id},
+                    {QStringLiteral("name"), name},
+                    {QStringLiteral("folderPath"), folderPath},
+                    {QStringLiteral("sizeText"), locale::formatSize(sizeBytes, lang)},
+                    {QStringLiteral("isCloud"), probe.isCloudPlaceholder},
+                    {QStringLiteral("hasRecycleBin"), probe.hasRecycleBin},
+                });
+            }
+        }
+    }
+
+    return QVariantMap{
+        {QStringLiteral("validEntryIds"), validEntryIds},
+        {QStringLiteral("validCount"), int(validEntryIds.size())},
+        {QStringLiteral("totalBytes"), totalBytes},
+        {QStringLiteral("totalBytesText"), locale::formatSize(totalBytes, lang)},
+        {QStringLiteral("previewItems"), previewItems},
+        {QStringLiteral("hasIdenticalPairs"), hasIdenticalPairs},
+        {QStringLiteral("hasCloudFiles"), hasCloudFiles},
+        {QStringLiteral("hasNoRecycleBin"), hasNoRecycleBin},
+        {QStringLiteral("skippedUnpluggedCount"), skippedUnpluggedCount},
+        {QStringLiteral("skippedFolderCount"), skippedFolderCount},
+        {QStringLiteral("skippedMissingCount"), skippedMissingCount},
+    };
+}
+
+bool LibraryController::startDelete(const QVariantList &entryIds, bool permanent)
+{
+    if (m_state == State::Scanning || d->deleting || d->maintenanceActive
+        || !m_services.makeWriter || !m_services.deleteFile || !m_services.reader) {
+        return false;
+    }
+
+    struct DeleteTarget {
+        qint64 entryId = 0;
+        std::u16string path;
+        QString name;
+        QString folderPath;
+        qint64 sizeBytes = 0;
+    };
+    struct DeleteFailure {
+        qint64 entryId = 0;
+        QString name;
+        QString folderPath;
+        DeleteStatus status = DeleteStatus::Failed;
+    };
+
+    const std::vector<qint64> ids = uniquePositiveIds(entryIds);
+    const std::vector<core::VolumeSummary> volumes = m_services.reader->volumes();
+    std::vector<DeleteTarget> targets;
+    targets.reserve(ids.size());
+    for (qint64 id : ids) {
+        const std::u16string path = m_services.reader->fullPath(id);
+        if (path.empty() || !isPathConnected(m_services, volumes, path))
+            continue;
+        const QString qpath = toQString(path);
+        targets.push_back(DeleteTarget{
+            id,
+            path,
+            fileNameFromPath(path),
+            folderFromPath(path),
+            QFileInfo(qpath).size(),
+        });
+    }
+    if (targets.empty())
+        return false;
+
+    const qint64 suppressUntil = nowMs() + kBulkDeleteSuppressMs;
+    for (const DeleteTarget &target : targets)
+        d->suppressedDeletes[toQString(target.path).toCaseFolded()] = suppressUntil;
+
+    auto myCancel = std::make_shared<std::atomic<bool>>(false);
+    d->deleting = true;
+    d->maintenanceActive = true;
+    d->deleteProcessed = 0;
+    d->deleteTotal = int(targets.size());
+    d->deleteCancel = myCancel;
+    emit deleteStateChanged();
+    emit deleteProgressChanged();
+
+    d->enqueueJob(
+        Private::Job::Kind::Maintenance,
+        [this, targets = std::move(targets), permanent, myCancel,
+         deleteFileFn = m_services.deleteFile,
+         makeWriter = m_services.makeWriter](const std::atomic<bool> &) {
+            std::vector<qint64> removedIds;
+            std::vector<qint64> committedRemovedIds;
+            std::vector<DeleteFailure> failures;
+            int succeededCount = 0;
+            qint64 succeededBytes = 0;
+            int processed = 0;
+            bool cancelled = false;
+
+            for (const DeleteTarget &target : targets) {
+                if (myCancel->load(std::memory_order_relaxed)) {
+                    cancelled = true;
+                    break;
+                }
+                const DeleteItemOutcome outcome = deleteFileFn(target.path, permanent);
+                if (outcome.status == DeleteStatus::Ok
+                    || outcome.status == DeleteStatus::NotFound) {
+                    removedIds.push_back(target.entryId);
+                    succeededBytes += target.sizeBytes;
+                    if (outcome.status == DeleteStatus::Ok)
+                        ++succeededCount;
+                } else {
+                    failures.push_back(DeleteFailure{
+                        target.entryId, target.name, target.folderPath, outcome.status});
+                }
+                ++processed;
+                const int p = processed;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, p] {
+                        if (!d->deleting)
+                            return;
+                        d->deleteProcessed = p;
+                        emit deleteProgressChanged();
+                    },
+                    Qt::QueuedConnection);
+            }
+
+            if (!removedIds.empty()) {
+                std::unique_ptr<core::ILibraryWriter> writer = makeWriter();
+                if (writer) {
+                    committedRemovedIds.reserve(removedIds.size());
+                    for (qint64 id : removedIds) {
+                        if (writer->removeEntry(id))
+                            committedRemovedIds.push_back(id);
+                    }
+                }
+            } // writer destroyed on worker thread
+
+            QMetaObject::invokeMethod(
+                this,
+                [this, committedRemovedIds = std::move(committedRemovedIds),
+                 failures = std::move(failures), succeededCount, succeededBytes, processed,
+                 cancelled, permanent] {
+                    d->deleting = false;
+                    d->maintenanceActive = false;
+                    d->deleteCancel.reset();
+                    d->deleteProcessed = processed;
+                    const bool stateChangedNow = d->reloadCounts(this);
+
+                    QVariantList removedQVariantIds;
+                    removedQVariantIds.reserve(qsizetype(committedRemovedIds.size()));
+                    for (qint64 id : committedRemovedIds)
+                        removedQVariantIds.append(id);
+
+                    QVariantList failedItems;
+                    failedItems.reserve(qsizetype(failures.size()));
+                    for (const DeleteFailure &f : failures) {
+                        failedItems.append(QVariantMap{
+                            {QStringLiteral("entryId"), f.entryId},
+                            {QStringLiteral("name"), f.name},
+                            {QStringLiteral("folderPath"), f.folderPath},
+                            {QStringLiteral("status"), int(f.status)},
+                            {QStringLiteral("reasonText"), deleteStatusReason(f.status)},
+                            {QStringLiteral("canPermanentDelete"),
+                             !permanent
+                                 && (f.status == DeleteStatus::TooBigForRecycleBin
+                                     || f.status == DeleteStatus::NoRecycleBin)},
+                        });
+                    }
+
+                    const QVariantMap report{
+                        {QStringLiteral("succeededCount"), succeededCount},
+                        {QStringLiteral("succeededBytes"), succeededBytes},
+                        {QStringLiteral("succeededBytesText"),
+                         locale::formatSize(succeededBytes, language())},
+                        {QStringLiteral("removedCount"), int(committedRemovedIds.size())},
+                        {QStringLiteral("cancelled"), cancelled},
+                        {QStringLiteral("permanent"), permanent},
+                        {QStringLiteral("failedItems"), failedItems},
+                    };
+
+                    emit deleteProgressChanged();
+                    emit countsChanged();
+                    if (stateChangedNow)
+                        emit stateChanged();
+                    if (!removedQVariantIds.isEmpty())
+                        emit entriesRemoved(removedQVariantIds);
+                    emit deleteStateChanged();
+                    emit deleteFinished(report);
+                    if (!permanent && succeededCount > 0)
+                        refreshRecycleBinSummary();
+                },
+                Qt::QueuedConnection);
+        });
+    return true;
+}
+
+void LibraryController::cancelDelete()
+{
+    if (d->deleteCancel)
+        d->deleteCancel->store(true, std::memory_order_release);
+}
+
+bool LibraryController::copyEntryPaths(const QVariantList &entryIds)
+{
+    if (!m_services.reader)
+        return false;
+    QClipboard *clipboard = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+        ? QGuiApplication::clipboard()
+        : nullptr;
+    if (!clipboard)
+        return false;
+    const std::vector<qint64> ids = uniquePositiveIds(entryIds);
+    QStringList paths;
+    paths.reserve(qsizetype(ids.size()));
+    for (qint64 id : ids) {
+        const std::u16string path = m_services.reader->fullPath(id);
+        if (!path.empty())
+            paths.append(QDir::toNativeSeparators(toQString(path)));
+    }
+    if (paths.isEmpty())
+        return false;
+    clipboard->setText(paths.join(QLatin1Char('\n')));
+    return true;
+}
+
+bool LibraryController::copyEntryFiles(const QVariantList &entryIds)
+{
+    if (!m_services.reader)
+        return false;
+    QClipboard *clipboard = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+        ? QGuiApplication::clipboard()
+        : nullptr;
+    if (!clipboard)
+        return false;
+    const std::vector<qint64> ids = uniquePositiveIds(entryIds);
+    const std::vector<core::VolumeSummary> volumes = m_services.reader->volumes();
+    QList<QUrl> urls;
+    urls.reserve(qsizetype(ids.size()));
+    for (qint64 id : ids) {
+        const std::u16string path = m_services.reader->fullPath(id);
+        if (path.empty() || !isPathConnected(m_services, volumes, path))
+            continue;
+        const QString qpath = QDir::toNativeSeparators(toQString(path));
+        const QFileInfo fi(qpath);
+        if (fi.exists() && fi.isFile())
+            urls.append(QUrl::fromLocalFile(qpath));
+    }
+    if (urls.isEmpty())
+        return false;
+    auto *mime = new QMimeData();
+    mime->setUrls(urls);
+    clipboard->setMimeData(mime);
+    return true;
+}
+
+qint64 LibraryController::recycleBinCount() const
+{
+    return d->recycleBinCount;
+}
+
+QString LibraryController::recycleBinCountText() const
+{
+    return locale::formatCount(d->recycleBinCount, language());
+}
+
+QString LibraryController::recycleBinBytesText() const
+{
+    return locale::formatSize(d->recycleBinBytes, language());
+}
+
+void LibraryController::refreshRecycleBinSummary()
+{
+    if (!m_services.queryRecycleBin)
+        return;
+    bool expected = false;
+    if (!d->recycleBinQueryInFlight.compare_exchange_strong(expected, true,
+                                                            std::memory_order_acq_rel)) {
+        return;
+    }
+    std::lock_guard lock(d->recycleBinThreadMutex);
+    if (d->recycleBinQueryThread.joinable())
+        d->recycleBinQueryThread.join();
+    d->recycleBinQueryThread = std::thread([this, query = m_services.queryRecycleBin] {
+        const RecycleBinSummaryInfo info = query();
+        d->recycleBinQueryInFlight.store(false, std::memory_order_release);
+        if (d->recycleBinStopping.load(std::memory_order_acquire))
+            return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, info] {
+                if (info.ok) {
+                    const qint64 newCount = std::max<qint64>(0, info.itemCount);
+                    const qint64 newBytes = std::max<qint64>(0, info.totalBytes);
+                    if (newCount != d->recycleBinCount || newBytes != d->recycleBinBytes) {
+                        d->recycleBinCount = newCount;
+                        d->recycleBinBytes = newBytes;
+                        emit recycleBinSummaryChanged();
+                    }
+                }
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 bool LibraryController::forgetEntry(qint64 entryId)

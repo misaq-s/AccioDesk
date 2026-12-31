@@ -13,6 +13,7 @@ Item {
     id: pane
 
     property var model: null
+    property var selection: null
     property string accessibleListName: qsTr("Files")
     // Mirrors FileListModel::SortOrder values: 0 NameAsc, 1 NameDesc, 2 Newest, 3 Oldest, 4 Largest, 5 Smallest
     property int sortOrder: (model && model.sortOrder !== undefined) ? model.sortOrder : 0
@@ -32,12 +33,54 @@ Item {
     property string emptyTitle: qsTr("No files here yet.")
     property string emptySubtitle: ""
     property bool emptyVisible: isGrid ? grid.count === 0 : list.count === 0
+    property string selectionCountText: pane.selection !== null ? pane.selection.countText : ""
+    property string selectionTotalSizeText: pane.selection !== null ? pane.selection.totalSizeText : ""
+    property bool selectionHasOnlineOnly: pane.selection !== null ? pane.selection.hasOnlineOnly : false
+    property string selectionOnlineOnlySizeText: pane.selection !== null ? pane.selection.onlineOnlySizeText : ""
+    property bool canOpenSelection: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.canOpen
+        : (hasCurrent && currentDriveConnected)
+    property string openDisabledReason: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.openDisabledReason
+        : ((hasCurrent && !currentDriveConnected)
+           ? (currentCategoryKey === "folder" ? qsTr("Connect the drive to open this folder.")
+                                              : qsTr("Connect the drive to open this file."))
+           : "")
+    property bool canShowInFolderSelection: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.canShowInFolder
+        : (hasCurrent && currentDriveConnected)
+    property string showInFolderDisabledReason: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.showInFolderDisabledReason
+        : ((hasCurrent && !currentDriveConnected)
+           ? (currentCategoryKey === "folder" ? qsTr("Connect the drive to open this folder.")
+                                              : qsTr("Connect the drive to open this file."))
+           : "")
+    property bool canCopyFilesSelection: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.canCopyFiles
+        : (hasCurrent && currentDriveConnected && currentCategoryKey !== "folder" && !currentOnlineOnly)
+    property string copyFilesDisabledReason: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.copyFilesDisabledReason
+        : (!hasCurrent ? ""
+           : (!currentDriveConnected ? qsTr("Connect the drive to copy this file.")
+              : (currentCategoryKey === "folder" ? qsTr("Folders cannot be copied as files here.")
+                 : (currentOnlineOnly ? qsTr("Download this online-only file before copying.") : ""))))
+    property bool canDeleteSelection: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.canDelete
+        : (hasCurrent && currentDriveConnected && currentCategoryKey !== "folder")
+    property string deleteDisabledReason: pane.selection !== null && pane.selection.count > 0
+        ? pane.selection.deleteDisabledReason
+        : (!hasCurrent ? ""
+           : (!currentDriveConnected ? qsTr("Connect the drive to delete this file.")
+              : (currentCategoryKey === "folder" ? qsTr("Folders cannot be deleted here.") : "")))
     property alias toolbarExtra: extraToolbarSlot.data
 
     signal sortOrderSelected(int order)
     signal relevanceSortSelected()
     signal openCurrentRequested()
     signal showInFolderRequested()
+    signal copyFilesRequested()
+    signal copyPathsRequested()
+    signal deleteRequested()
     signal escapeWhenPeekClosed()
 
     readonly property bool isGrid: viewMode === "grid"
@@ -145,15 +188,69 @@ Item {
         pane.focusActiveView()
     }
 
+    function openContextMenuForCurrent() {
+        const item = pane.isGrid ? grid.currentItem : list.currentItem
+        if (!item)
+            return
+        const lx = pane.isGrid ? item.width / 2 : Theme.space.lg
+        const ly = item.height / 2
+        const pt = item.mapToItem(pane, lx, ly)
+        contextMenu.openAt(pane, pt.x, pt.y)
+    }
+
     function handleViewKey(event: var, view: var, stepPage: int): bool {
+        const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+        const alt = (event.modifiers & Qt.AltModifier) !== 0
+        if (ctrl && !alt && !shift && event.key === Qt.Key_A) {
+            if (pane.selection)
+                pane.selection.selectAll()
+            event.accepted = true
+            return true
+        }
+        if (ctrl && !alt && shift && event.key === Qt.Key_C) {
+            pane.copyPathsRequested()
+            event.accepted = true
+            return true
+        }
+        if (ctrl && !alt && !shift && event.key === Qt.Key_C) {
+            pane.copyFilesRequested()
+            event.accepted = true
+            return true
+        }
+        if (event.key === Qt.Key_Delete) {
+            // Never allow Shift+Delete or any shortcut to trigger permanent deletion.
+            if (shift) {
+                event.accepted = true
+                return true
+            }
+            pane.deleteRequested()
+            event.accepted = true
+            return true
+        }
+        if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && shift)) {
+            pane.openContextMenuForCurrent()
+            event.accepted = true
+            return true
+        }
         if (event.key === Qt.Key_Space) {
             pane.peekOpen = !pane.peekOpen
             event.accepted = true
             return true
         }
         if (event.key === Qt.Key_Escape) {
+            if (contextMenu.visible) {
+                contextMenu.close()
+                event.accepted = true
+                return true
+            }
             if (pane.peekOpen) {
                 pane.peekOpen = false
+                event.accepted = true
+                return true
+            }
+            if (pane.selection && pane.selection.count > 1) {
+                pane.selection.clear()
                 event.accepted = true
                 return true
             }
@@ -348,6 +445,39 @@ Item {
                 }
             }
 
+            // Multi-selection action bar
+            SelectionBar {
+                Layout.fillWidth: true
+                visible: pane.selection !== null && pane.selection.count > 0
+                selectedCount: pane.selection ? pane.selection.count : 0
+                countText: pane.selectionCountText !== ""
+                           ? pane.selectionCountText
+                           : String(pane.selection ? pane.selection.count : 0)
+                totalSizeText: pane.selectionTotalSizeText !== ""
+                               ? pane.selectionTotalSizeText
+                               : (pane.selection && pane.selection.count === 1 ? pane.currentSizeText : "")
+                hasOnlineOnly: pane.selectionHasOnlineOnly
+                onlineOnlySizeText: pane.selectionOnlineOnlySizeText
+                canOpen: pane.canOpenSelection
+                openDisabledReason: pane.openDisabledReason
+                canShowInFolder: pane.canShowInFolderSelection
+                showInFolderDisabledReason: pane.showInFolderDisabledReason
+                canCopyFiles: pane.canCopyFilesSelection
+                copyFilesDisabledReason: pane.copyFilesDisabledReason
+                canDelete: pane.canDeleteSelection
+                deleteDisabledReason: pane.deleteDisabledReason
+                onOpenRequested: pane.openCurrentRequested()
+                onShowInFolderRequested: pane.showInFolderRequested()
+                onCopyFilesRequested: pane.copyFilesRequested()
+                onCopyPathsRequested: pane.copyPathsRequested()
+                onDeleteRequested: pane.deleteRequested()
+                onClearRequested: {
+                    if (pane.selection)
+                        pane.selection.clear()
+                    pane.focusActiveView()
+                }
+            }
+
             // List / Grid surface
             Rectangle {
                 Layout.fillWidth: true
@@ -426,12 +556,33 @@ Item {
                         width: ListView.view.width
                         highlights: pane.showHighlights && rowDelegate.model && rowDelegate.model.highlights !== undefined
                                     ? rowDelegate.model.highlights : []
+                        selected: (pane.selection && rowDelegate.model && rowDelegate.model.entryId !== undefined)
+                                  ? (pane.selection.revision >= 0 && pane.selection.isSelected(rowDelegate.model.entryId))
+                                  : false
                         current: ListView.isCurrentItem
                         showDate: pane.showDate
                         showFocus: list.activeFocus
-                        onClicked: {
+                        onClickedWithModifiers: modifiers => {
+                            if (pane.selection) {
+                                if (modifiers & Qt.ControlModifier)
+                                    pane.selection.toggleRow(rowDelegate.index)
+                                else if (modifiers & Qt.ShiftModifier)
+                                    pane.selection.selectRangeTo(rowDelegate.index)
+                                else
+                                    pane.selection.selectOnly(rowDelegate.index)
+                            }
                             list.currentIndex = rowDelegate.index
                             list.forceActiveFocus()
+                        }
+                        onContextMenuRequested: (lx, ly) => {
+                            const eid = (rowDelegate.model && rowDelegate.model.entryId !== undefined)
+                                        ? rowDelegate.model.entryId : 0
+                            if (pane.selection && !pane.selection.isSelected(eid))
+                                pane.selection.selectOnly(rowDelegate.index)
+                            list.currentIndex = rowDelegate.index
+                            list.forceActiveFocus()
+                            const pt = rowDelegate.mapToItem(pane, lx, ly)
+                            contextMenu.openAt(pane, pt.x, pt.y)
                         }
                         onDoubleClicked: {
                             list.currentIndex = rowDelegate.index
@@ -499,11 +650,32 @@ Item {
                         required property var model
                         highlights: pane.showHighlights && gridDelegate.model && gridDelegate.model.highlights !== undefined
                                     ? gridDelegate.model.highlights : []
+                        selected: (pane.selection && gridDelegate.model && gridDelegate.model.entryId !== undefined)
+                                  ? (pane.selection.revision >= 0 && pane.selection.isSelected(gridDelegate.model.entryId))
+                                  : false
                         current: GridView.isCurrentItem
                         showFocus: grid.activeFocus
-                        onClicked: {
+                        onClickedWithModifiers: modifiers => {
+                            if (pane.selection) {
+                                if (modifiers & Qt.ControlModifier)
+                                    pane.selection.toggleRow(gridDelegate.index)
+                                else if (modifiers & Qt.ShiftModifier)
+                                    pane.selection.selectRangeTo(gridDelegate.index)
+                                else
+                                    pane.selection.selectOnly(gridDelegate.index)
+                            }
                             grid.currentIndex = gridDelegate.index
                             grid.forceActiveFocus()
+                        }
+                        onContextMenuRequested: (lx, ly) => {
+                            const eid = (gridDelegate.model && gridDelegate.model.entryId !== undefined)
+                                        ? gridDelegate.model.entryId : 0
+                            if (pane.selection && !pane.selection.isSelected(eid))
+                                pane.selection.selectOnly(gridDelegate.index)
+                            grid.currentIndex = gridDelegate.index
+                            grid.forceActiveFocus()
+                            const pt = gridDelegate.mapToItem(pane, lx, ly)
+                            contextMenu.openAt(pane, pt.x, pt.y)
                         }
                         onDoubleClicked: {
                             grid.currentIndex = gridDelegate.index
@@ -567,12 +739,33 @@ Item {
             thumbKey: pane.currentThumbKey
             program: pane.currentProgram
             hasSelection: pane.hasCurrent
+            canDelete: pane.canDeleteSelection
+            deleteDisabledReason: pane.deleteDisabledReason
             onCloseRequested: {
                 pane.peekOpen = false
                 pane.focusActiveView()
             }
             onOpenRequested: pane.openCurrentRequested()
             onShowInFolderRequested: pane.showInFolderRequested()
+            onCopyPathRequested: pane.copyPathsRequested()
+            onDeleteRequested: pane.deleteRequested()
         }
+    }
+
+    FileContextMenu {
+        id: contextMenu
+        canOpen: pane.canOpenSelection
+        openDisabledReason: pane.openDisabledReason
+        canShowInFolder: pane.canShowInFolderSelection
+        showInFolderDisabledReason: pane.showInFolderDisabledReason
+        canCopyFiles: pane.canCopyFilesSelection
+        copyFilesDisabledReason: pane.copyFilesDisabledReason
+        canDelete: pane.canDeleteSelection
+        deleteDisabledReason: pane.deleteDisabledReason
+        onOpenRequested: pane.openCurrentRequested()
+        onShowInFolderRequested: pane.showInFolderRequested()
+        onCopyFilesRequested: pane.copyFilesRequested()
+        onCopyPathsRequested: pane.copyPathsRequested()
+        onDeleteRequested: pane.deleteRequested()
     }
 }

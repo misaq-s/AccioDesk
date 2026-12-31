@@ -77,8 +77,10 @@ struct DuplicatesModel::Private {
     bool allGroupsExact = true;
     cleaner::DuplicateProgress progress;
     bool busy = false;
+    bool verifyingForDelete = false;
     quint64 latest = 0;
     std::shared_ptr<std::atomic<bool>> currentCancel;
+    std::shared_ptr<std::atomic<bool>> verifyCancel;
 
     // Shared with the worker thread.
     std::mutex mutex;
@@ -86,6 +88,7 @@ struct DuplicatesModel::Private {
     std::optional<Request> pending;
     bool stopping = false;
     std::thread thread;
+    std::thread verifyThread;
 
     ~Private()
     {
@@ -95,17 +98,45 @@ struct DuplicatesModel::Private {
         }
         if (currentCancel)
             *currentCancel = true;
+        if (verifyCancel)
+            *verifyCancel = true;
         wake.notify_all();
         if (thread.joinable())
             thread.join();
+        if (verifyThread.joinable())
+            verifyThread.join();
     }
 
     void cancelCurrent()
     {
         if (currentCancel)
             *currentCancel = true;
+        if (verifyCancel)
+            *verifyCancel = true;
         const std::lock_guard lock(mutex);
         pending.reset();
+    }
+
+    void pruneRemovedIds(DuplicatesModel &m, const std::unordered_set<core::EntryId> &removed)
+    {
+        if (removed.empty() || groups.empty())
+            return;
+        bool changed = false;
+        for (cleaner::DuplicateGroup &group : groups) {
+            const std::size_t before = group.files.size();
+            std::erase_if(group.files, [&](const core::EntryRow &entry) {
+                return removed.count(entry.id) != 0;
+            });
+            if (group.files.size() != before)
+                changed = true;
+        }
+        if (!changed)
+            return;
+        std::erase_if(groups, [](const cleaner::DuplicateGroup &group) {
+            return group.files.size() < 2;
+        });
+        rebuildRowsFromGroups(m);
+        emit m.resultChanged();
     }
 
     bool setBusy(bool value)
@@ -369,10 +400,22 @@ DuplicatesModel::DuplicatesModel(QObject *parent)
 {
     if (!m_controller)
         return;
-    connect(m_controller, &LibraryController::entryForgotten, this, [this] {
-        if (m_active)
-            d->schedule(*this, empty());
+    connect(m_controller, &LibraryController::entryForgotten, this, [this](qint64 id) {
+        if (id > 0)
+            d->pruneRemovedIds(*this, {core::EntryId(id)});
     });
+    connect(m_controller, &LibraryController::entriesRemoved, this,
+            [this](const QVariantList &ids) {
+                std::unordered_set<core::EntryId> removed;
+                removed.reserve(std::size_t(ids.size()));
+                for (const QVariant &v : ids) {
+                    bool ok = false;
+                    const qint64 id = v.toLongLong(&ok);
+                    if (ok && id > 0)
+                        removed.insert(core::EntryId(id));
+                }
+                d->pruneRemovedIds(*this, removed);
+            });
     connect(m_controller, &LibraryController::volumesChanged, this, [this] {
         if (d->rows.empty())
             return;
@@ -435,6 +478,11 @@ void DuplicatesModel::setExactMode(bool exact)
 bool DuplicatesModel::verifiedExact() const
 {
     return d->allGroupsExact;
+}
+
+bool DuplicatesModel::verifyingForDelete() const
+{
+    return d->verifyingForDelete;
 }
 
 bool DuplicatesModel::busy() const
@@ -541,6 +589,8 @@ QVariant DuplicatesModel::data(const QModelIndex &index, int role) const
         return qint64(row.id);
     case SizeTextRole:
         return locale::formatSize(row.size, lang);
+    case SizeBytesRole:
+        return qint64(row.size);
     case DateTextRole:
         return locale::formatDateTime(row.mtimeMs, lang, m_controller->zone());
     case CategoryKeyRole:
@@ -585,6 +635,7 @@ QHash<int, QByteArray> DuplicatesModel::roleNames() const
             {DriveConnectedRole, "driveConnected"},
             {DriveLabelRole, "driveLabel"}, {GroupIndexRole, "groupIndex"},
             {GroupCountRole, "groupCount"}, {GroupKeyRole, "groupKey"},
+            {SizeBytesRole, "sizeBytes"},
             {Qt::DisplayRole, "display"}};
 }
 
@@ -614,6 +665,175 @@ void DuplicatesModel::stop()
         emit progressChanged();
     if (busyChangedNow)
         emit busyChanged();
+}
+
+QVariantList DuplicatesModel::extraDuplicateIds() const
+{
+    QVariantList out;
+    core::ILibraryReader *reader = m_controller ? m_controller->reader() : nullptr;
+    for (const cleaner::DuplicateGroup &group : d->groups) {
+        if (group.files.size() < 2)
+            continue;
+        const core::EntryRow *keeper = &group.files.front();
+        std::size_t keeperPathLen = reader ? reader->fullPath(keeper->id).size() : 0;
+        for (std::size_t i = 1; i < group.files.size(); ++i) {
+            const core::EntryRow &cand = group.files[i];
+            bool better = false;
+            std::size_t candPathLen = 0;
+            if (cand.mtimeMs != keeper->mtimeMs) {
+                better = cand.mtimeMs < keeper->mtimeMs;
+            } else {
+                candPathLen = reader ? reader->fullPath(cand.id).size() : 0;
+                if (candPathLen != keeperPathLen)
+                    better = candPathLen < keeperPathLen;
+                else
+                    better = cand.id < keeper->id;
+            }
+            if (better) {
+                const bool sameMtime = (cand.mtimeMs == keeper->mtimeMs);
+                keeper = &cand;
+                keeperPathLen = sameMtime
+                    ? candPathLen
+                    : (reader ? reader->fullPath(keeper->id).size() : 0);
+            }
+        }
+        for (const core::EntryRow &entry : group.files) {
+            if (entry.id != keeper->id)
+                out.append(qint64(entry.id));
+        }
+    }
+    return out;
+}
+
+void DuplicatesModel::verifySelectedForDelete(const QVariantList &entryIds)
+{
+    if (d->verifyingForDelete)
+        return;
+
+    std::unordered_set<core::EntryId> selectedSet;
+    selectedSet.reserve(std::size_t(entryIds.size()));
+    for (const QVariant &v : entryIds) {
+        bool ok = false;
+        const qint64 id = v.toLongLong(&ok);
+        if (ok && id > 0)
+            selectedSet.insert(core::EntryId(id));
+    }
+
+    struct VerifyCandidate {
+        std::int64_t fileSize = 0;
+        std::string contentHashHex;
+        std::vector<core::EntryRow> files;
+    };
+    std::vector<VerifyCandidate> candidates;
+    for (const cleaner::DuplicateGroup &group : d->groups) {
+        if (group.exactVerified || group.files.size() < 2)
+            continue;
+        const bool hit = std::any_of(group.files.begin(), group.files.end(),
+                                     [&](const core::EntryRow &entry) {
+                                         return selectedSet.count(entry.id) != 0;
+                                     });
+        if (hit)
+            candidates.push_back({group.fileSize, group.contentHashHex, group.files});
+    }
+
+    if (candidates.empty()) {
+        emit deleteVerificationFinished(true, entryIds, {});
+        return;
+    }
+
+    if (!m_controller || !m_controller->services().makeReader) {
+        emit deleteVerificationFinished(
+            false, {}, tr("Could not open library to verify files."));
+        return;
+    }
+
+    if (d->verifyThread.joinable())
+        d->verifyThread.join();
+
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    d->verifyCancel = cancel;
+    d->verifyingForDelete = true;
+    emit verifyingForDeleteChanged();
+
+    auto makeReader = m_controller->services().makeReader;
+    const std::u16string hashCachePath = m_controller->services().hashCachePath;
+
+    d->verifyThread = std::thread(
+        [this, candidates = std::move(candidates), entryIds, cancel, makeReader,
+         hashCachePath]() mutable {
+            bool cancelled = false;
+            bool allOk = true;
+            std::vector<std::pair<std::int64_t, std::string>> verifiedKeys;
+            {
+                std::unique_ptr<core::ILibraryReader> reader = makeReader();
+                if (!reader) {
+                    allOk = false;
+                } else {
+                    for (const VerifyCandidate &cand : candidates) {
+                        if (cancel->load(std::memory_order_relaxed)) {
+                            cancelled = true;
+                            break;
+                        }
+                        const cleaner::VerifyGroupResult res = cleaner::verifyDuplicateGroupExact(
+                            *reader, cand.files, hashCachePath, *cancel);
+                        if (res.cancelled) {
+                            cancelled = true;
+                            break;
+                        }
+                        if (!res.verifiedIdentical) {
+                            allOk = false;
+                            break;
+                        }
+                        verifiedKeys.emplace_back(cand.fileSize, cand.contentHashHex);
+                    }
+                }
+            }
+
+            QMetaObject::invokeMethod(
+                this,
+                [this, cancelled, allOk, entryIds, verifiedKeys = std::move(verifiedKeys)] {
+                    d->verifyingForDelete = false;
+                    d->verifyCancel.reset();
+                    emit verifyingForDeleteChanged();
+
+                    if (cancelled) {
+                        emit deleteVerificationFinished(
+                            false, {}, tr("Verification cancelled."));
+                        return;
+                    }
+                    if (allOk) {
+                        for (cleaner::DuplicateGroup &group : d->groups) {
+                            for (const auto &[sz, hex] : verifiedKeys) {
+                                if (group.fileSize == sz && group.contentHashHex == hex) {
+                                    group.exactVerified = true;
+                                    break;
+                                }
+                            }
+                        }
+                        bool exactAll = d->groups.empty() ? m_exactMode : true;
+                        for (const cleaner::DuplicateGroup &group : d->groups) {
+                            if (!group.exactVerified) {
+                                exactAll = false;
+                                break;
+                            }
+                        }
+                        d->allGroupsExact = exactAll;
+                        emit resultChanged();
+                        emit deleteVerificationFinished(true, entryIds, {});
+                        return;
+                    }
+                    emit deleteVerificationFinished(
+                        false, {},
+                        tr("Some selected files do not match byte-for-byte. Run Exact verify to refresh."));
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void DuplicatesModel::cancelDeleteVerification()
+{
+    if (d->verifyCancel)
+        *d->verifyCancel = true;
 }
 
 } // namespace accio::ui

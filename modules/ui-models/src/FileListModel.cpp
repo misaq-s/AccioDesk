@@ -352,6 +352,8 @@ QVariant FileListModel::data(const QModelIndex &index, int role) const
         return qint64(row->id);
     case SizeTextRole:
         return locale::formatSize(row->size, m_controller->language());
+    case SizeBytesRole:
+        return qint64(row->size);
     case DateTextRole:
         return locale::formatDateTime(row->mtimeMs, m_controller->language(),
                                       m_controller->zone());
@@ -396,6 +398,7 @@ QHash<int, QByteArray> FileListModel::roleNames() const
             {DriveConnectedRole, "driveConnected"},
             {DriveLabelRole, "driveLabel"},
             {DateSectionRole, "dateSection"},
+            {SizeBytesRole, "sizeBytes"},
             {Qt::DisplayRole, "display"}};
 }
 

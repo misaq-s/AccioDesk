@@ -24,7 +24,10 @@ qt_add_qml_module(accio
         qml/SearchPage.qml
         qml/DrivesPage.qml
         qml/RemoveDriveDialog.qml
+        qml/DeleteConfirmDialog.qml
+        qml/DeleteResultDialog.qml
         qml/SpacePage.qml
+        qml/RecycleBinPage.qml
         qml/PlaceholderPage.qml
         qml/SettingsPage.qml
         qml/LicenseDialog.qml
@@ -73,10 +76,12 @@ add_test(NAME app_smoke COMMAND accio --smoke --data-dir "${test_data}/smoke-en"
 add_test(NAME app_smoke_fa COMMAND accio --smoke --data-dir "${test_data}/smoke-fa" --lang fa --theme light)
 add_test(NAME app_smoke_settings COMMAND accio --smoke --page settings --data-dir "${test_data}/smoke-settings-en" --lang en --theme dark)
 add_test(NAME app_smoke_settings_fa COMMAND accio --smoke --page settings --data-dir "${test_data}/smoke-settings-fa" --lang fa --theme light)
+add_test(NAME app_smoke_recyclebin COMMAND accio --smoke --page recyclebin --data-dir "${test_data}/smoke-recyclebin-en" --lang en --theme dark)
+add_test(NAME app_smoke_recyclebin_fa COMMAND accio --smoke --page recyclebin --data-dir "${test_data}/smoke-recyclebin-fa" --lang fa --theme light)
 # A real scan of this source folder into a fresh index, then quit (scanner, index and view models together).
 add_test(NAME app_scan COMMAND accio --smoke --scan-now --scan-root "${CMAKE_CURRENT_SOURCE_DIR}"
     --data-dir "${test_data}/scan" --lang en --theme dark)
-accio_set_test_environment(app_smoke app_smoke_fa app_smoke_settings app_smoke_settings_fa app_scan)
+accio_set_test_environment(app_smoke app_smoke_fa app_smoke_settings app_smoke_settings_fa app_smoke_recyclebin app_smoke_recyclebin_fa app_scan)
 
 # qmllint of every QML module; any warning fails the test.
 add_test(NAME qml_lint COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"

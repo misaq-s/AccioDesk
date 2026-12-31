@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -94,5 +95,23 @@ DuplicateScanResult findDuplicates(core::ILibraryReader &reader,
                                    const std::atomic<bool> &cancel,
                                    const ProgressCallback &progress = {},
                                    const GroupCallback &onGroupFound = {});
+
+/// Result of targeted byte-for-byte verification of one duplicate group.
+struct VerifyGroupResult {
+    /// True iff all files exist, match their indexed size, and share one full XXH3-128 digest.
+    bool verifiedIdentical = false;
+    bool cancelled = false;
+    /// Entry ids that were missing, unreadable, cloud placeholders, or changed size on disk.
+    std::vector<core::EntryId> unreadableOrChangedIds;
+};
+
+/// Verifies 100% byte-for-byte identity for one duplicate group using XXH3-128 and optional
+/// hashes.db cache. Never modifies user files.
+VerifyGroupResult verifyDuplicateGroupExact(
+    core::ILibraryReader &reader,
+    std::span<const core::EntryRow> groupFiles,
+    const std::u16string &hashCachePath,
+    const std::atomic<bool> &cancel,
+    const std::function<void(std::int64_t bytesDone, std::int64_t bytesTotal)> &onBytes = {});
 
 } // namespace accio::cleaner

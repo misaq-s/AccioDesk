@@ -15,8 +15,10 @@
 #include <QStringList>
 #include <QTimeZone>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -52,6 +54,14 @@ class LibraryController : public QObject
     Q_PROPERTY(QStringList rootNames READ rootNames CONSTANT)
     Q_PROPERTY(QStringList unreadableList READ unreadableList NOTIFY progressChanged)
     Q_PROPERTY(QVariantList quickFolders READ quickFolders CONSTANT)
+    /// True while a background file deletion job is running.
+    Q_PROPERTY(bool deleting READ deleting NOTIFY deleteStateChanged)
+    Q_PROPERTY(int deleteProcessed READ deleteProcessed NOTIFY deleteProgressChanged)
+    Q_PROPERTY(int deleteTotal READ deleteTotal NOTIFY deleteProgressChanged)
+    /// Summary of the Windows Recycle Bin (item count and total bytes).
+    Q_PROPERTY(qint64 recycleBinCount READ recycleBinCount NOTIFY recycleBinSummaryChanged)
+    Q_PROPERTY(QString recycleBinCountText READ recycleBinCountText NOTIFY recycleBinSummaryChanged)
+    Q_PROPERTY(QString recycleBinBytesText READ recycleBinBytesText NOTIFY recycleBinSummaryChanged)
 
 public:
     enum class State {
@@ -69,6 +79,69 @@ public:
         DriveNotConnected ///< the entry's drive is not connected now; nothing was opened or removed
     };
     Q_ENUM(OpenOutcome)
+
+    enum class DeleteStatus {
+        Ok = 0,
+        NotFound,
+        TooBigForRecycleBin,
+        NoRecycleBin,
+        InUse,
+        AccessDenied,
+        IsDirectory,
+        Cancelled,
+        Failed
+    };
+    Q_ENUM(DeleteStatus)
+
+    struct DeleteProbeInfo {
+        bool exists = false;
+        bool isDirectory = false;
+        bool isCloudPlaceholder = false;
+        bool hasRecycleBin = false;
+    };
+
+    struct DeleteItemOutcome {
+        DeleteStatus status = DeleteStatus::Failed;
+        std::uint32_t win32Error = 0;
+    };
+
+    enum class RecycleBinStatus {
+        Ok = 0,
+        NotFound,
+        AccessDenied,
+        InUse,
+        DestExists,
+        Cancelled,
+        Failed
+    };
+    Q_ENUM(RecycleBinStatus)
+
+    struct RecycleBinSummaryInfo {
+        qint64 itemCount = 0;
+        qint64 totalBytes = 0;
+        bool ok = false;
+    };
+
+    struct RecycleBinEntryInfo {
+        QString binPath;
+        QString name;
+        QString originalFolder;
+        QString originalPath;
+        qint64 sizeBytes = 0;
+        qint64 deletedUtcMs = 0;
+        bool isFolder = false;
+    };
+
+    struct RecycleBinOpItemOutcome {
+        QString binPath;
+        RecycleBinStatus status = RecycleBinStatus::Failed;
+        quint32 win32Error = 0;
+    };
+
+    struct RecycleBinBatchOutcome {
+        std::vector<RecycleBinOpItemOutcome> items;
+        bool cancelled = false;
+    };
 
     struct QuickFolderInfo {
         QString id;
@@ -109,6 +182,22 @@ public:
         core::IJournalSync *journalSync = nullptr;
         /// Persistent SQLite cache for duplicate file hashes (empty = in-memory only).
         std::u16string hashCachePath;
+        /// Safe file delete hooks (F-028, F-037). Wired in app/main.cpp; optional in headless tests.
+        std::function<DeleteProbeInfo(const std::u16string &path)> probeFileForDelete;
+        std::function<DeleteItemOutcome(const std::u16string &path, bool permanent)> deleteFile;
+        /// Windows Recycle Bin hooks. Wired in app/main.cpp; optional in headless tests.
+        std::function<RecycleBinSummaryInfo()> queryRecycleBin;
+        std::function<std::vector<RecycleBinEntryInfo>(const std::atomic_bool *cancel, bool *ok)>
+            listRecycleBinItems;
+        std::function<RecycleBinBatchOutcome(const QStringList &binPaths,
+                                             const std::function<void(int, int)> &onProgress,
+                                             const std::atomic_bool *cancel)>
+            restoreRecycleBinItems;
+        std::function<RecycleBinBatchOutcome(const QStringList &binPaths,
+                                             const std::function<void(int, int)> &onProgress,
+                                             const std::atomic_bool *cancel)>
+            deleteRecycleBinItemsPermanently;
+        std::function<RecycleBinStatus()> emptyRecycleBin;
     };
 
     /// \p preferences must outlive the controller.
@@ -147,6 +236,26 @@ public:
     Q_INVOKABLE void refreshLibrary();
     /// Runs non-blocking offline catch-up on startup and starts live watchers (F-029, F-030).
     Q_INVOKABLE void startStartupCatchUp();
+
+    bool deleting() const;
+    int deleteProcessed() const;
+    int deleteTotal() const;
+    /// Probes selected entries for safe deletion (connected, exists, cloud, Recycle Bin, duplicate names).
+    Q_INVOKABLE QVariantMap prepareDelete(const QVariantList &entryIds);
+    /// Starts deleting \p entryIds on the serialized worker (Recycle Bin by default, never silent permanent).
+    Q_INVOKABLE bool startDelete(const QVariantList &entryIds, bool permanent = false);
+    /// Stops the running delete job cleanly after the current file.
+    Q_INVOKABLE void cancelDelete();
+    /// Copies native full paths (newline-separated) of \p entryIds to the clipboard.
+    Q_INVOKABLE bool copyEntryPaths(const QVariantList &entryIds);
+    /// Copies existing connected local files as CF_HDROP URLs to the clipboard.
+    Q_INVOKABLE bool copyEntryFiles(const QVariantList &entryIds);
+
+    qint64 recycleBinCount() const;
+    QString recycleBinCountText() const;
+    QString recycleBinBytesText() const;
+    /// Queries the Windows Recycle Bin item count and total size in the background.
+    Q_INVOKABLE void refreshRecycleBinSummary();
 
     /// Receives raw live file system events from IChangeSource (safe from any thread).
     core::IChangeSink &changeSink();
@@ -194,8 +303,14 @@ signals:
     void languageChanged();
     /// An entry was removed from the index because its file is gone.
     void entryForgotten(qint64 entryId);
+    /// One or more entries were removed by a completed delete job (for instant in-place UI updates).
+    void entriesRemoved(const QVariantList &entryIds);
     /// A volume was removed, or a scan ended.
     void volumesChanged();
+    void deleteStateChanged();
+    void deleteProgressChanged();
+    void deleteFinished(const QVariantMap &report);
+    void recycleBinSummaryChanged();
 
 private:
     class ScanWorker;

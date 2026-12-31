@@ -9,7 +9,9 @@
 #include "accio/platform/DeviceMonitorWin.h"
 #include "accio/platform/DiskSpace.h"
 #include "accio/platform/Drives.h"
+#include "accio/platform/FileOps.h"
 #include "accio/platform/KnownFoldersWin.h"
+#include "accio/platform/RecycleBin.h"
 #include "accio/platform/ShellOpen.h"
 #include "accio/platform/SingleInstance.h"
 #include "accio/scan/VolumeScanner.h"
@@ -143,6 +145,73 @@ accio::ui::LibraryController::OpenOutcome toOutcome(accio::platform::OpenResult 
     return Outcome::Failed;
 }
 
+accio::ui::LibraryController::DeleteStatus toDeleteStatus(accio::platform::DeleteStatus status)
+{
+    using Src = accio::platform::DeleteStatus;
+    using Dst = accio::ui::LibraryController::DeleteStatus;
+    switch (status) {
+    case Src::Ok:
+        return Dst::Ok;
+    case Src::NotFound:
+        return Dst::NotFound;
+    case Src::TooBigForRecycleBin:
+        return Dst::TooBigForRecycleBin;
+    case Src::NoRecycleBin:
+        return Dst::NoRecycleBin;
+    case Src::InUse:
+        return Dst::InUse;
+    case Src::AccessDenied:
+        return Dst::AccessDenied;
+    case Src::IsDirectory:
+        return Dst::IsDirectory;
+    case Src::Cancelled:
+        return Dst::Cancelled;
+    case Src::Failed:
+        break;
+    }
+    return Dst::Failed;
+}
+
+accio::ui::LibraryController::RecycleBinStatus toRecycleBinStatus(
+    accio::platform::RecycleBinStatus status)
+{
+    using Src = accio::platform::RecycleBinStatus;
+    using Dst = accio::ui::LibraryController::RecycleBinStatus;
+    switch (status) {
+    case Src::Ok:
+        return Dst::Ok;
+    case Src::NotFound:
+        return Dst::NotFound;
+    case Src::AccessDenied:
+        return Dst::AccessDenied;
+    case Src::InUse:
+        return Dst::InUse;
+    case Src::DestExists:
+        return Dst::DestExists;
+    case Src::Cancelled:
+        return Dst::Cancelled;
+    case Src::Failed:
+        break;
+    }
+    return Dst::Failed;
+}
+
+accio::ui::LibraryController::RecycleBinBatchOutcome toRecycleBinBatchOutcome(
+    const accio::platform::RecycleBinBatchResult &res)
+{
+    accio::ui::LibraryController::RecycleBinBatchOutcome out;
+    out.cancelled = res.cancelled;
+    out.items.reserve(res.items.size());
+    for (const auto &item : res.items) {
+        out.items.push_back(accio::ui::LibraryController::RecycleBinOpItemOutcome{
+            QString::fromStdU16String(item.binPath),
+            toRecycleBinStatus(item.status),
+            item.win32Error,
+        });
+    }
+    return out;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -176,7 +245,7 @@ int main(int argc, char *argv[])
         QStringLiteral("screenshot"), QStringLiteral("Save a PNG of the window, then quit."),
         QStringLiteral("file"));
     const QCommandLineOption pageOption(QStringLiteral("page"),
-                                        QStringLiteral("Page to open first: home, search, space, drives, settings."),
+                                        QStringLiteral("Page to open first: home, search, space, drives, recyclebin, settings."),
                                         QStringLiteral("key"));
     const QCommandLineOption scanRootOption(
         QStringLiteral("scan-root"),
@@ -277,6 +346,63 @@ int main(int argc, char *argv[])
     services.openFolder = [](const std::u16string &path) {
         return toOutcome(accio::platform::openWithDefaultApp(std::filesystem::path(path)));
     };
+    services.probeFileForDelete = [](const std::u16string &path) {
+        const auto info = accio::platform::probeFileForDelete(std::filesystem::path(path));
+        return accio::ui::LibraryController::DeleteProbeInfo{
+            info.exists, info.isDirectory, info.isCloudPlaceholder, info.hasRecycleBin};
+    };
+    services.deleteFile = [](const std::u16string &path, bool permanent) {
+        const auto mode = permanent ? accio::platform::DeleteMode::Permanent
+                                    : accio::platform::DeleteMode::RecycleBin;
+        const auto res = accio::platform::deleteFile(std::filesystem::path(path), mode);
+        return accio::ui::LibraryController::DeleteItemOutcome{
+            toDeleteStatus(res.status), res.win32Error};
+    };
+    services.queryRecycleBin = [] {
+        const auto s = accio::platform::queryRecycleBin();
+        return accio::ui::LibraryController::RecycleBinSummaryInfo{
+            s.itemCount, s.totalBytes, s.ok};
+    };
+    services.listRecycleBinItems = [](const std::atomic_bool *cancel, bool *ok) {
+        const auto items = accio::platform::listRecycleBinItems(cancel, ok);
+        std::vector<accio::ui::LibraryController::RecycleBinEntryInfo> out;
+        out.reserve(items.size());
+        for (const auto &item : items) {
+            out.push_back(accio::ui::LibraryController::RecycleBinEntryInfo{
+                QString::fromStdU16String(item.binPath),
+                QString::fromStdU16String(item.name),
+                QString::fromStdU16String(item.originalFolder),
+                QString::fromStdU16String(item.originalPath),
+                item.sizeBytes,
+                item.deletedUtcMs,
+                item.isFolder,
+            });
+        }
+        return out;
+    };
+    services.restoreRecycleBinItems = [](const QStringList &binPaths,
+                                         const std::function<void(int, int)> &onProgress,
+                                         const std::atomic_bool *cancel) {
+        std::vector<std::u16string> paths;
+        paths.reserve(std::size_t(binPaths.size()));
+        for (const QString &p : binPaths)
+            paths.push_back(p.toStdU16String());
+        return toRecycleBinBatchOutcome(
+            accio::platform::restoreRecycleBinItems(paths, onProgress, cancel));
+    };
+    services.deleteRecycleBinItemsPermanently = [](const QStringList &binPaths,
+                                                   const std::function<void(int, int)> &onProgress,
+                                                   const std::atomic_bool *cancel) {
+        std::vector<std::u16string> paths;
+        paths.reserve(std::size_t(binPaths.size()));
+        for (const QString &p : binPaths)
+            paths.push_back(p.toStdU16String());
+        return toRecycleBinBatchOutcome(
+            accio::platform::deleteRecycleBinItemsPermanently(paths, onProgress, cancel));
+    };
+    services.emptyRecycleBin = [] {
+        return toRecycleBinStatus(accio::platform::emptyRecycleBin());
+    };
     for (const accio::platform::KnownFoldersWin::QuickFolder &folder : knownFolders.userQuickFolders()) {
         const QString id = QString::fromStdU16String(folder.id);
         QString displayName = id;
@@ -374,7 +500,10 @@ int main(int argc, char *argv[])
         if (parser.isSet(smokeOption) && !library.scanning())
             QTimer::singleShot(0, &app, [] { QCoreApplication::exit(0); });
     } else if (enableBackgroundMonitors) {
-        QTimer::singleShot(0, &library, [&library] { library.startStartupCatchUp(); });
+        QTimer::singleShot(0, &library, [&library] {
+            library.refreshRecycleBinSummary();
+            library.startStartupCatchUp();
+        });
     }
 
     return QGuiApplication::exec();

@@ -55,7 +55,8 @@ public:
         ThumbKeyRole,                   ///< "<entryId>/<mtimeMs>/<size>" for an image that is not online-only, else ""
         HighlightsRole,                 ///< QVariantList of QPoint(start, length) in UTF-16 units of the name
         DriveConnectedRole,             ///< bool: false when the entry's volume is unplugged
-        DriveLabelRole                  ///< QString: volume label + root ("Backup 4TB (E:)" or "E:")
+        DriveLabelRole,                 ///< QString: volume label + root ("Backup 4TB (E:)" or "E:")
+        SizeBytesRole                   ///< qint64: raw logical file size in bytes
     };
 
     /// Uses LibraryController::instance(), which must exist and outlive the model.

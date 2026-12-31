@@ -18,6 +18,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace accio::ui {
@@ -486,6 +487,39 @@ SearchModel::SearchModel(QObject *parent)
         if (!m_query.trimmed().isEmpty())
             d->schedule(*this);
     });
+    connect(m_controller, &LibraryController::entriesRemoved, this,
+            [this](const QVariantList &entryIds) {
+                if (d->rows.empty() || entryIds.isEmpty())
+                    return;
+                std::unordered_set<core::EntryId> removed;
+                removed.reserve(std::size_t(entryIds.size()));
+                for (const QVariant &v : entryIds) {
+                    const qint64 id = v.toLongLong();
+                    if (id > 0)
+                        removed.insert(id);
+                }
+                if (removed.empty())
+                    return;
+                const bool anyMatch = std::any_of(
+                    d->rows.begin(), d->rows.end(),
+                    [&removed](const Private::RowItem &item) {
+                        return removed.contains(item.entry.id);
+                    });
+                if (!anyMatch)
+                    return;
+                beginResetModel();
+                std::erase_if(d->rows, [this, &removed](const Private::RowItem &item) {
+                    if (!removed.contains(item.entry.id))
+                        return false;
+                    const auto catIdx = static_cast<std::size_t>(item.entry.category);
+                    if (catIdx < d->matches.size() && d->matches[catIdx] > 0)
+                        --d->matches[catIdx];
+                    return true;
+                });
+                d->empty = d->rows.empty() && !d->busy && !m_query.trimmed().isEmpty();
+                endResetModel();
+                emit resultChanged();
+            });
     connect(m_controller, &LibraryController::libraryMutated, this, [this](quint32 categoryMask) {
         if (m_query.trimmed().isEmpty())
             return;
@@ -688,6 +722,8 @@ QVariant SearchModel::data(const QModelIndex &index, int role) const
         return qint64(row.id);
     case SizeTextRole:
         return locale::formatSize(row.size, m_controller->language());
+    case SizeBytesRole:
+        return qint64(row.size);
     case DateTextRole:
         return locale::formatDateTime(row.mtimeMs, m_controller->language(), m_controller->zone());
     case CategoryKeyRole:
@@ -723,7 +759,8 @@ QHash<int, QByteArray> SearchModel::roleNames() const
             {CategoryKeyRole, "categoryKey"}, {ProgramRole, "program"},
             {OnlineOnlyRole, "onlineOnly"},   {ThumbKeyRole, "thumbKey"},
             {HighlightsRole, "highlights"},   {DriveConnectedRole, "driveConnected"},
-            {DriveLabelRole, "driveLabel"},   {Qt::DisplayRole, "display"}};
+            {DriveLabelRole, "driveLabel"},   {SizeBytesRole, "sizeBytes"},
+            {Qt::DisplayRole, "display"}};
 }
 
 QString SearchModel::matchCountText(const QString &categoryKey) const

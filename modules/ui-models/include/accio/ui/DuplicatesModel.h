@@ -28,6 +28,8 @@ class DuplicatesModel : public QAbstractListModel
     Q_PROPERTY(bool exactMode READ exactMode WRITE setExactMode NOTIFY exactModeChanged)
     /// True when every returned group is 100% byte-verified (always true for files <= 512 KiB or exactMode).
     Q_PROPERTY(bool verifiedExact READ verifiedExact NOTIFY resultChanged)
+    /// True while verifying selected Fast-match duplicate groups before deletion.
+    Q_PROPERTY(bool verifyingForDelete READ verifyingForDelete NOTIFY verifyingForDeleteChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(int count READ count NOTIFY resultChanged)
     Q_PROPERTY(QString countText READ countText NOTIFY resultChanged)
@@ -60,7 +62,8 @@ public:
         DriveLabelRole,                 ///< QString: volume label + root ("Backup 4TB (E:)" or "E:")
         GroupIndexRole,                 ///< int: 1-based duplicate group number
         GroupCountRole,                 ///< int: number of copies in this group
-        GroupKeyRole                    ///< QString: "<groupIndexText>\t<groupCountText>\t<sizeText>"
+        GroupKeyRole,                   ///< QString: "<groupIndexText>\t<groupCountText>\t<sizeText>"
+        SizeBytesRole                   ///< qint64: raw logical file size in bytes
     };
 
     /// Uses LibraryController::instance(), which must exist and outlive the model.
@@ -75,6 +78,7 @@ public:
     bool exactMode() const { return m_exactMode; }
     void setExactMode(bool exact);
     bool verifiedExact() const;
+    bool verifyingForDelete() const;
     bool busy() const;
     int count() const;
     QString countText() const;
@@ -101,14 +105,22 @@ public:
     Q_INVOKABLE void refresh();
     /// Cancels the running scan; busy becomes false and existing rows remain.
     Q_INVOKABLE void stop();
+    /// Returns entry ids to select for deletion, keeping the oldest modified copy in each group.
+    Q_INVOKABLE QVariantList extraDuplicateIds() const;
+    /// Verifies exact XXH3-128 identity for any unverified Fast-match groups containing \p entryIds.
+    Q_INVOKABLE void verifySelectedForDelete(const QVariantList &entryIds);
+    /// Cancels an active pre-delete verification check.
+    Q_INVOKABLE void cancelDeleteVerification();
 
 signals:
     void viewKeyChanged();
     void activeChanged();
     void exactModeChanged();
+    void verifyingForDeleteChanged();
     void busyChanged();
     void resultChanged();
     void progressChanged();
+    void deleteVerificationFinished(bool ok, const QVariantList &verifiedIds, const QString &reason);
 
 private:
     struct Private;

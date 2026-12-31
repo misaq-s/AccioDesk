@@ -15,6 +15,13 @@ Item {
     onViewKeyChanged: {
         if (page.viewKey === "folder" || page.viewKey === "recent")
             page.showDuplicates = false
+        if (selectionModel)
+            selectionModel.clear()
+    }
+    onShowDuplicatesChanged: {
+        if (selectionModel)
+            selectionModel.clear()
+        page.awaitingDeleteVerification = false
     }
     // Back to the tiles: button, Escape (when Peek closed), Alt+Left, mouse back button.
     signal closeRequested()
@@ -22,6 +29,44 @@ Item {
     readonly property int margin: width < Theme.size.narrowWindowWidth ? Theme.space.pageMarginNarrow
                                                                         : Theme.space.pageMargin
     property real pendingProgramId: 0
+    property bool ownsActiveDelete: false
+    property bool awaitingDeleteVerification: false
+    property bool pendingPermanent: false
+    property bool deleteWasPermanent: false
+
+    function activeIds(): var {
+        return selectionModel.count > 0
+            ? selectionModel.selectedIds()
+            : (browser.hasCurrent ? [browser.currentEntryId] : [])
+    }
+
+    function startDeleteJob(entryIds: var, permanent: bool) {
+        if (!entryIds || entryIds.length === 0) {
+            deleteDialog.statusError = qsTr("No files can be deleted.")
+            return
+        }
+        page.deleteWasPermanent = permanent
+        page.ownsActiveDelete = true
+        deleteDialog.statusError = ""
+        if (!LibraryController.startDelete(entryIds, permanent)) {
+            page.ownsActiveDelete = false
+            deleteDialog.statusError = qsTr("Could not start deletion. Try again after any running scan or delete finishes.")
+        }
+    }
+
+    function requestDelete() {
+        const ids = page.activeIds()
+        if (ids.length === 0)
+            return
+        const deleteInfo = LibraryController.prepareDelete(ids)
+        page.awaitingDeleteVerification = false
+        page.pendingPermanent = false
+        deleteDialog.allowModeChoice = true
+        deleteDialog.permanentMode = false
+        deleteDialog.info = deleteInfo
+        deleteDialog.statusError = ""
+        deleteDialog.open()
+    }
 
     function showOutcome(outcome: int, id: real) {
         switch (outcome) {
@@ -105,17 +150,66 @@ Item {
         active: page.showDuplicates
     }
 
+    SelectionModel {
+        id: selectionModel
+        sourceModel: page.showDuplicates ? duplicates : files
+    }
+
+    Connections {
+        target: duplicates
+        function onDeleteVerificationFinished(ok: bool, verifiedIds: var, reason: string) {
+            if (!page.awaitingDeleteVerification)
+                return
+            page.awaitingDeleteVerification = false
+            if (ok) {
+                if (verifiedIds && verifiedIds.length > 0)
+                    page.startDeleteJob(verifiedIds, page.pendingPermanent)
+                else
+                    deleteDialog.statusError = reason !== "" ? reason : qsTr("No files remained after verification.")
+            } else {
+                deleteDialog.statusError = reason !== "" ? reason : qsTr("Verification failed.")
+            }
+        }
+    }
+
+    Connections {
+        target: LibraryController
+        function onDeleteFinished(report: var) {
+            if (!page.ownsActiveDelete)
+                return
+            page.ownsActiveDelete = false
+            deleteDialog.close()
+            if (report && report.removedCount > 0)
+                selectionModel.clear()
+            const succeededCount = report && report.succeededCount !== undefined ? Number(report.succeededCount) : 0
+            const succeededBytesText = report && report.succeededBytesText !== undefined ? String(report.succeededBytesText) : ""
+            const permanent = report && report.permanent !== undefined ? Boolean(report.permanent) : page.deleteWasPermanent
+            if (succeededCount > 0) {
+                browser.noticeText = permanent
+                    ? qsTr("Permanently deleted %1 files (%2).").arg(succeededCount).arg(succeededBytesText)
+                    : qsTr("Moved %1 files (%2) to the Recycle Bin. Space is freed when you empty the Recycle Bin.").arg(succeededCount).arg(succeededBytesText)
+            }
+            if (report && report.failedItems && report.failedItems.length > 0) {
+                deleteResultDialog.failedItems = report.failedItems
+                deleteResultDialog.succeededCount = succeededCount
+                deleteResultDialog.succeededBytesText = succeededBytesText
+                deleteResultDialog.cancelled = Boolean(report.cancelled)
+                deleteResultDialog.open()
+            }
+        }
+    }
+
     CategoryInfo { id: info }
 
     Shortcut {
         sequence: "Alt+Left"
-        enabled: page.visible && !programDialog.visible
+        enabled: page.visible && !programDialog.visible && !deleteDialog.visible && !deleteResultDialog.visible
         onActivated: page.closeRequested()
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: page.visible && !programDialog.visible
+        enabled: page.visible && !programDialog.visible && !deleteDialog.visible && !deleteResultDialog.visible
         onActivated: {
             if (browser.peekOpen) {
                 browser.peekOpen = false
@@ -134,6 +228,62 @@ Item {
     ProgramDialog {
         id: programDialog
         onConfirmed: page.openEntry(page.pendingProgramId)
+        onClosed: browser.focusActiveView()
+    }
+
+    DeleteConfirmDialog {
+        id: deleteDialog
+        verifying: page.showDuplicates && duplicates.verifyingForDelete
+        deleting: page.ownsActiveDelete && LibraryController.deleting
+        deleteProcessed: LibraryController.deleteProcessed
+        deleteTotal: LibraryController.deleteTotal
+        onConfirmed: (entryIds, permanent) => {
+            if (!entryIds || entryIds.length === 0)
+                return
+            deleteDialog.statusError = ""
+            if (page.showDuplicates && !duplicates.verifiedExact) {
+                page.pendingPermanent = permanent
+                page.awaitingDeleteVerification = true
+                duplicates.verifySelectedForDelete(entryIds)
+            } else {
+                page.startDeleteJob(entryIds, permanent)
+            }
+        }
+        onCancelOperationRequested: {
+            if (page.awaitingDeleteVerification) {
+                page.awaitingDeleteVerification = false
+                duplicates.cancelDeleteVerification()
+            }
+            if (page.ownsActiveDelete && LibraryController.deleting)
+                LibraryController.cancelDelete()
+        }
+        onClosed: browser.focusActiveView()
+    }
+
+    DeleteResultDialog {
+        id: deleteResultDialog
+        onShowInFolderRequested: entryId => page.showOutcome(LibraryController.showEntryInFolder(entryId), entryId)
+        onRetryRequested: entryIds => {
+            const deleteInfo = LibraryController.prepareDelete(entryIds)
+            page.awaitingDeleteVerification = false
+            page.pendingPermanent = false
+            deleteDialog.permanentMode = false
+            deleteDialog.info = deleteInfo
+            deleteDialog.statusError = ""
+            deleteDialog.open()
+            if (deleteInfo && deleteInfo.validEntryIds && deleteInfo.validEntryIds.length > 0)
+                page.startDeleteJob(deleteInfo.validEntryIds, false)
+        }
+        onPermanentDeleteRequested: entryIds => {
+            const deleteInfo = LibraryController.prepareDelete(entryIds)
+            page.awaitingDeleteVerification = false
+            page.pendingPermanent = true
+            deleteDialog.allowModeChoice = false
+            deleteDialog.permanentMode = true
+            deleteDialog.info = deleteInfo
+            deleteDialog.statusError = ""
+            deleteDialog.open()
+        }
         onClosed: browser.focusActiveView()
     }
 
@@ -186,6 +336,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             model: page.showDuplicates ? duplicates : files
+            selection: selectionModel
             accessibleListName: info.title(page.viewKey)
             showSortChips: !page.showDuplicates
             showHighlights: false
@@ -231,6 +382,15 @@ Item {
                     onClicked: duplicates.exactMode = !duplicates.exactMode
                 },
                 ChoiceChip {
+                    visible: page.showDuplicates && !duplicates.busy && duplicates.groupCount > 0
+                    text: qsTr("Select duplicates")
+                    checked: false
+                    onClicked: {
+                        const ids = duplicates.extraDuplicateIds()
+                        selectionModel.selectIds(ids)
+                    }
+                },
+                ChoiceChip {
                     visible: page.showDuplicates && duplicates.busy
                     text: qsTr("Stop")
                     checked: false
@@ -243,6 +403,15 @@ Item {
             }
             onOpenCurrentRequested: page.openCurrent()
             onShowInFolderRequested: page.showCurrentInFolder()
+            onCopyFilesRequested: {
+                const ok = LibraryController.copyEntryFiles(page.activeIds())
+                browser.noticeText = ok ? qsTr("Copied files to clipboard.") : qsTr("Could not copy files.")
+            }
+            onCopyPathsRequested: {
+                const ok = LibraryController.copyEntryPaths(page.activeIds())
+                browser.noticeText = ok ? qsTr("Copied paths to clipboard.") : qsTr("Could not copy paths.")
+            }
+            onDeleteRequested: page.requestDelete()
             onEscapeWhenPeekClosed: page.closeRequested()
         }
     }

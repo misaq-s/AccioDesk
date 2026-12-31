@@ -4,8 +4,9 @@ import QtQuick
 import AccioDesk.Theme
 
 // One row of a file list (flat: rectangles, text, no shaders). Values come from FileListModel
-// or SearchModel roles. The current row uses selectedFill and the 3 px indicator like the
-// navigation items. Kept reuseItems: true friendly (all sub-items static, visibility toggled).
+// or SearchModel roles. Selected rows use selectedFill, the 3 px indicator, and a check badge;
+// the current row draws keyboard focus and a subtle border when unselected.
+// Kept reuseItems: true friendly (all sub-items static, visibility toggled).
 Item {
     id: row
 
@@ -21,14 +22,17 @@ Item {
     required property string driveLabel
 
     property var highlights: []
+    property bool selected: false
     property bool current: false
     property bool showDate: true
     // Draw the focus ring only while the list itself has keyboard focus.
     property bool showFocus: false
     signal clicked()
+    signal clickedWithModifiers(int modifiers)
     signal doubleClicked()
+    signal contextMenuRequested(real x, real y)
 
-    readonly property color metaColor: current ? Theme.color.textSecondary : Theme.color.textMuted
+    readonly property color metaColor: (selected || current) ? Theme.color.textSecondary : Theme.color.textMuted
 
     implicitHeight: Theme.size.fileRowHeight
 
@@ -37,15 +41,17 @@ Item {
                      + (!driveConnected ? ", " + qsTr("not connected") : "")
                      + (sizeText !== "" ? ", " + sizeText : "")
                      + ", " + dateText
-    Accessible.selected: current
+    Accessible.selected: selected || current
 
     Rectangle {
         anchors.fill: parent
-        color: row.current ? Theme.color.selectedFill : "transparent"
+        color: row.selected ? Theme.color.selectedFill : "transparent"
+        border.width: row.current && !row.selected ? 1 : 0
+        border.color: Theme.color.borderStrong
 
         Rectangle {
             anchors.fill: parent
-            color: mouse.containsMouse && !row.current ? Theme.color.hoverOverlay : "transparent"
+            color: mouse.containsMouse && !row.selected ? Theme.color.hoverOverlay : "transparent"
         }
 
         Rectangle {
@@ -58,7 +64,7 @@ Item {
     }
 
     Rectangle {
-        visible: row.current
+        visible: row.selected
         width: Theme.size.indicatorWidth
         height: Theme.size.indicatorHeight
         radius: width / 2
@@ -71,7 +77,7 @@ Item {
         id: kindIcon
         glyph: row.program ? Theme.icon.appWindow : Theme.icon.forCategory(row.categoryKey)
         iconSize: Theme.size.iconLg
-        color: row.current ? Theme.color.textPrimary : Theme.categoryColor(row.categoryKey)
+        color: (row.selected || row.current) ? Theme.color.textPrimary : Theme.categoryColor(row.categoryKey)
         anchors.left: parent.left
         anchors.leftMargin: Theme.space.lg
         anchors.verticalCenter: parent.verticalCenter
@@ -99,6 +105,28 @@ Item {
         height: width
         anchors.horizontalCenter: kindIcon.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
+    }
+
+    // Selection check badge at top-start of icon/thumbnail (static for reuseItems: true).
+    Rectangle {
+        visible: row.selected
+        width: Theme.size.iconSm
+        height: Theme.size.iconSm
+        radius: width / 2
+        color: Theme.color.accentFill
+        border.width: 1
+        border.color: Theme.color.surface1
+        anchors.left: kindIcon.left
+        anchors.leftMargin: -Theme.space.xs
+        anchors.top: kindIcon.top
+        anchors.topMargin: -Theme.space.xs
+
+        Icon {
+            anchors.centerIn: parent
+            glyph: Theme.icon.check
+            iconSize: Theme.size.iconSm - Theme.space.xs
+            color: Theme.color.onAccent
+        }
     }
 
     AText {
@@ -183,9 +211,20 @@ Item {
     MouseArea {
         id: mouse
         anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         hoverEnabled: true
-        onClicked: row.clicked()
-        onDoubleClicked: row.doubleClicked()
+        onClicked: event => {
+            if (event.button === Qt.RightButton) {
+                row.contextMenuRequested(event.x, event.y)
+            } else {
+                row.clicked()
+                row.clickedWithModifiers(event.modifiers)
+            }
+        }
+        onDoubleClicked: event => {
+            if (event.button === Qt.LeftButton)
+                row.doubleClicked()
+        }
     }
 
     Rectangle {
