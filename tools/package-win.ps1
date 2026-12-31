@@ -1,7 +1,7 @@
 ﻿param(
     [string]$BuildDir = "build-agent\msvc-release",
     [string]$QtDir = "",
-    [string]$Version = "0.2.0-alpha",
+    [string]$Version = "0.3.0-alpha",
     [string]$OutDir = "build-agent\release-out",
     [switch]$SkipSmoke
 )

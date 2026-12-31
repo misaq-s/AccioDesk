@@ -5,6 +5,14 @@ All notable changes to AccioDesk will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-alpha] - 2026-12-31
+
+### Added
+
+- **Multi-select & file actions (`SelectionModel`, `SelectionBar`, `FileContextMenu`):** Added multi-selection across category, duplicate, and search views (checkboxes, Shift-range select, `Ctrl+A`), a compact **SelectionBar** showing selection count, total size, and online-only note, a right-click context menu (**Open**, **Show in folder**, **Copy file**, **Copy path**, **Delete**), and **Select duplicates** shortcut in the Duplicates toolbar.
+- **Safe deletion with explicit mode choice (`platform-win/FileOps`, `DeleteConfirmDialog`, `DeleteResultDialog`):** Added non-admin file deletion via `IFileOperation` with a `PreDeleteItem` guard that refuses silent permanent fallback when moving to the Recycle Bin. The confirmation dialog now offers an explicit choice between **Recycle Bin** (safe default, always pre-selected) and **Delete permanently** (opt-in danger mode with red styling and warning banner), keeps keyboard focus on **Cancel**, handles hard cases (unplugged, cloud, in-use, too big, no Recycle Bin) with structured escalation, adds a window close guard during active operations, and runs automatic XXH3-128 exact byte verification before deleting `Fast match` duplicates in both modes.
+- **In-app Recycle Bin (`platform-win/RecycleBin`, `RecycleBinModel`, `RecycleBinPage`):** Added a dedicated **Recycle Bin** page accessible from the Home top header (with live item count badge), supporting search filtering, sorting (**Deleted date**, **Size**, **Name**), per-item and bulk **Restore** (with destination-exists conflict detection), **Delete permanently** (cleanly removing both `$R` and `$I` via `IFileOperation::DeleteItem`), **Empty Recycle Bin**, progress and cancellation, close-guard protection, and full Persian translations (`393 finished and 0 unfinished`).
+
 ## [0.2.0-alpha] - 2026-12-26
 
 ### Added
